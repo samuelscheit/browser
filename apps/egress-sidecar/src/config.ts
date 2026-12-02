@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { FabricError } from "@browser-fabric/contracts";
+import type { TailscaleExitGuardConfig } from "./tailscale-exit";
 import type { TorControlConfig } from "./tor-geo";
 
 export type ProxyProtocol = "http" | "https" | "socks4" | "socks5" | "socks5h";
@@ -46,6 +47,8 @@ export interface EgressListenerConfig {
   upstreamIndex?: number;
   /** Optional Tor ControlPort configuration enabling per-country exit pinning (`?country=CC`). */
   torControl?: TorControlConfig;
+  /** Optional Tailscale localapi Unix socket guard that fails closed unless the exit node is online and advertising. */
+  tailscaleExitGuard?: TailscaleExitGuardConfig;
 }
 
 export interface PacRule {
@@ -120,6 +123,25 @@ function parseTorControl(value: unknown, index: number, mode: "direct" | "proxy"
   };
 }
 
+function parseTailscaleExitGuard(value: unknown, index: number, mode: "direct" | "proxy"): TailscaleExitGuardConfig | undefined {
+  if (value === undefined) return undefined;
+  if (mode !== "proxy") fail(`listeners[${index}].tailscaleExitGuard requires proxy mode`);
+  if (value === null || typeof value !== "object" || Array.isArray(value)) fail(`listeners[${index}].tailscaleExitGuard must be an object`);
+  const raw = value as Record<string, unknown>;
+  const socketPath = string(raw.socketPath, `listeners[${index}].tailscaleExitGuard.socketPath`, 512);
+  if (!socketPath.startsWith("/run/") && !(process.env.FABRIC_EGRESS_LOCAL_MODE === "1" && socketPath.startsWith("/") && !socketPath.includes(".."))) {
+    fail(`listeners[${index}].tailscaleExitGuard.socketPath must be under /run/`);
+  }
+  const cacheMs = raw.cacheMs;
+  if (cacheMs !== undefined && (typeof cacheMs !== "number" || !Number.isInteger(cacheMs) || cacheMs < 0 || cacheMs > 60_000)) {
+    fail(`listeners[${index}].tailscaleExitGuard.cacheMs is invalid`);
+  }
+  return {
+    socketPath,
+    ...(cacheMs === undefined ? {} : { cacheMs }),
+  };
+}
+
 function parseListener(value: unknown, index: number): EgressListenerConfig {
   if (value === null || typeof value !== "object" || Array.isArray(value)) fail(`listeners[${index}] must be an object`);
   const raw = value as Record<string, unknown>;
@@ -149,6 +171,7 @@ function parseListener(value: unknown, index: number): EgressListenerConfig {
   if (raw.fallbackToDirect === true && mode !== "proxy") fail(`listeners[${index}].fallbackToDirect requires proxy mode`);
   if (upstreamIndex !== undefined && (!Number.isInteger(upstreamIndex) || (upstreamIndex as number) < 0 || (upstreamIndex as number) > 63)) fail(`listeners[${index}].upstreamIndex is invalid`);
   const torControl = parseTorControl(raw.torControl, index, mode);
+  const tailscaleExitGuard = parseTailscaleExitGuard(raw.tailscaleExitGuard, index, mode);
   return {
     id,
     port,
@@ -163,6 +186,7 @@ function parseListener(value: unknown, index: number): EgressListenerConfig {
     ...(optional ? { optional: true } : {}),
     ...(upstreamIndex === undefined ? {} : { upstreamIndex: upstreamIndex as number }),
     ...(torControl === undefined ? {} : { torControl }),
+    ...(tailscaleExitGuard === undefined ? {} : { tailscaleExitGuard }),
   };
 }
 

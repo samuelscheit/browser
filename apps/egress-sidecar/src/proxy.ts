@@ -19,6 +19,8 @@ export interface ProxyListener {
 }
 
 export interface ProxyListenerOptions {
+  /** Hook run before dialing any upstream (for example, fail-closed Tailscale exit-node verification). */
+  beforeConnect?: () => Promise<void>;
   /** Hook run after a SOCKS5 upstream TCP socket connects (with `socket.localPort` assigned) and before CONNECT is sent. */
   onSocks5Connect?: (socket: Socket) => Promise<() => void>;
 }
@@ -386,6 +388,7 @@ async function connectViaListener(
     if (!permitted) throw failure("egress listener does not permit this target hostname", 403);
   }
   if (listener.mode === "direct") return { socket: await connectDirect(target, listener) };
+  if (options?.beforeConnect) await options.beforeConnect();
   if (endpoints.length === 0) {
     if (listener.fallbackToDirect) return { socket: await connectDirect(target, listener) };
     throw failure("egress listener has no configured upstream", 503);

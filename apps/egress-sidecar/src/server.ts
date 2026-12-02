@@ -2,6 +2,7 @@ import { createServer } from "node:http";
 import { FabricError } from "@browser-fabric/contracts";
 import { loadEgressConfig, loadListenerEndpoints, type EgressListenerConfig, type EgressPacPolicy, type EgressProxyEndpoint, type EgressSidecarConfig, type PacRule } from "./config";
 import { startProxyListener, type ProxyListener } from "./proxy";
+import { TailscaleExitGuard } from "./tailscale-exit";
 import { TorGeoController } from "./tor-geo";
 
 const PAC_PORT = Number(process.env.FABRIC_EGRESS_PAC_PORT ?? 8080);
@@ -102,7 +103,8 @@ export async function startEgressSidecar(options: StartEgressSidecarOptions): Pr
     const endpoints = await loadListenerEndpoints(listener);
     listenerEndpoints.set(listener.id, endpoints);
     if (listener.torControl) torControllers.set(listener.id, new TorGeoController(listener.torControl));
-    return startProxyListener(listener, endpoints);
+    const exitGuard = listener.tailscaleExitGuard ? new TailscaleExitGuard(listener.tailscaleExitGuard) : undefined;
+    return startProxyListener(listener, endpoints, exitGuard ? { beforeConnect: () => exitGuard.assertReady() } : undefined);
   }));
   try {
     await Promise.all(listeners.map((listener) => listener.ready()));
