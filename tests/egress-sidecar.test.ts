@@ -257,23 +257,29 @@ describe("Fabric egress sidecar", () => {
     const guardFp = identityToFingerprint(idFor(0x11))!;
     const middleFp = identityToFingerprint(idFor(0x22))!;
     const plExitFp = identityToFingerprint(idFor(0x33))!;
+    const plNonWebExitFp = identityToFingerprint(idFor(0x35))!;
     const deExitFp = identityToFingerprint(idFor(0x44))!;
+    // Modern Tor uses microdescriptors: `ns/all` carries `r`/`s`/`w` lines without `p ` lines,
+    // and exit policies are queried on demand via `GETINFO md/id/<fingerprint>`.
     const consensus = [
       `r GuardOne ${idFor(0x11)} digest 2026-12-02 12:00:00 198.51.100.1 9001 0`,
       "s Fast Guard Running Stable Valid",
-      "p reject 1-65535",
+      "w Bandwidth=5000",
       `r MiddleOne ${idFor(0x22)} digest 2026-12-02 12:00:00 198.52.100.2 9001 0`,
       "s Fast Running Stable Valid",
-      "p reject 1-65535",
+      "w Bandwidth=5000",
+      `r PolandNonWeb ${idFor(0x35)} digest 2026-12-02 12:00:00 203.0.113.11 9001 0`,
+      "s Exit Fast Running Stable Valid",
+      "w Bandwidth=5000",
       `r PolandExit ${idFor(0x33)} digest 2026-12-02 12:00:00 203.0.113.10 9001 0`,
       "s Exit Fast Running Stable Valid",
-      "p accept 80,443",
+      "w Bandwidth=5000",
       `r GermanyExit ${idFor(0x44)} digest 2026-12-02 12:00:00 203.0.114.20 9001 0`,
       "s Exit Fast Running Stable Valid",
-      "p accept 80,443",
+      "w Bandwidth=5000",
     ].join("\r\n");
 
-    expect(parseConsensusRelays(consensus)).toHaveLength(4);
+    expect(parseConsensusRelays(consensus)).toHaveLength(5);
     expect(exitPolicyAllowsWeb("p accept 80,443")).toBe(true);
     expect(exitPolicyAllowsWeb("p accept 80")).toBe(false);
     expect(exitPolicyAllowsWeb("p reject 1-65535")).toBe(false);
@@ -301,12 +307,16 @@ describe("Fabric egress sidecar", () => {
             socket.write(`250+ns/all=\r\n${consensus}\r\n.\r\n250 OK\r\n`);
           } else if (line.startsWith("GETINFO ip-to-country/")) {
             const keys = line.slice("GETINFO ".length).split(" ");
-            const map: Record<string, string> = { "203.0.113.10": "pl", "203.0.114.20": "de" };
+            const map: Record<string, string> = { "203.0.113.10": "pl", "203.0.113.11": "pl", "203.0.114.20": "de" };
             for (const key of keys) {
               const ip = key.slice("ip-to-country/".length);
               socket.write(`250-${key}=${map[ip] ?? "??"}\r\n`);
             }
             socket.write("250 OK\r\n");
+          } else if (line.startsWith("GETINFO md/id/")) {
+            const fp = line.slice("GETINFO md/id/".length).trim();
+            const policy = fp === plNonWebExitFp ? "p accept 6667" : "p accept 80,443";
+            socket.write(`250+md/id/${fp}=\r\n${policy}\r\n.\r\n250 OK\r\n`);
           } else if (line.startsWith("EXTENDCIRCUIT 0 ")) {
             const path = line.slice("EXTENDCIRCUIT 0 ".length);
             extendedPaths.push(path);

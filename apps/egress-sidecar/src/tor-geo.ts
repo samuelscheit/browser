@@ -14,7 +14,7 @@ interface TorRelay {
   readonly ip: string;
   readonly prefix16: string;
   readonly flags: ReadonlySet<string>;
-  readonly allowsWeb: boolean;
+  allowsWeb?: boolean;
 }
 
 interface PendingCommand {
@@ -48,7 +48,8 @@ const CIRCUIT_BUILD_TIMEOUT_MS = 15_000;
 const CIRCUIT_TTL_MS = 10 * 60_000;
 const CONSENSUS_TTL_MS = 15 * 60_000;
 const MAX_CIRCUIT_RETRIES = 3;
-const GEOIP_BATCH_SIZE = 50;
+const MAX_MICRODESC_PROBES = 20;
+const GEOIP_BATCH_SIZE = 200;
 
 /** Parse a base64 router identity digest from `ns/all` into Tor's 40-char uppercase hex fingerprint. */
 export function identityToFingerprint(identityBase64: string): string | undefined {
@@ -79,7 +80,7 @@ export function exitPolicyAllowsWeb(policyLine: string): boolean {
 /** Parse Tor's `GETINFO ns/all` consensus text into relays with flags and web-exit capability. */
 export function parseConsensusRelays(text: string): TorRelay[] {
   const relays: TorRelay[] = [];
-  let current: { fingerprint: string; ip: string; prefix16: string; flags: Set<string>; allowsWeb: boolean } | undefined;
+  let current: { fingerprint: string; ip: string; prefix16: string; flags: Set<string>; allowsWeb?: boolean } | undefined;
   const flush = () => {
     if (current) relays.push(current);
     current = undefined;
@@ -94,7 +95,7 @@ export function parseConsensusRelays(text: string): TorRelay[] {
       if (!fingerprint || !ip) continue;
       const octets = ip.split(".");
       const prefix16 = octets.length === 4 ? `${octets[0]}.${octets[1]}` : ip;
-      current = { fingerprint, ip, prefix16, flags: new Set(), allowsWeb: false };
+      current = { fingerprint, ip, prefix16, flags: new Set() };
     } else if (current && line.startsWith("s ")) {
       for (const flag of line.slice(2).split(" ")) if (flag) current.flags.add(flag);
     } else if (current && line.startsWith("p ")) {
@@ -411,7 +412,7 @@ export class TorGeoController {
     const runningValid = relays.filter((relay) => relay.flags.has("Running") && relay.flags.has("Valid"));
     const fast = runningValid.filter((relay) => relay.flags.has("Fast"));
     const guards = fast.filter((relay) => relay.flags.has("Guard"));
-    const exits = runningValid.filter((relay) => relay.flags.has("Exit") && !relay.flags.has("BadExit") && relay.allowsWeb);
+    const exits = runningValid.filter((relay) => relay.flags.has("Exit") && !relay.flags.has("BadExit") && relay.allowsWeb !== false);
     const exitsByCountry = new Map<string, TorRelay[]>();
 
     for (let index = 0; index < exits.length; index += GEOIP_BATCH_SIZE) {
@@ -453,6 +454,19 @@ export class TorGeoController {
     return task;
   }
 
+  async #exitAllowsWeb(relay: TorRelay): Promise<boolean> {
+    if (relay.allowsWeb !== undefined) return relay.allowsWeb;
+    try {
+      const lines = await this.#command(`GETINFO md/id/${relay.fingerprint}`);
+      const policyLine = lines.find((line) => line.trim().startsWith("p "));
+      relay.allowsWeb = policyLine ? exitPolicyAllowsWeb(policyLine) : true;
+    } catch {
+      // If microdescriptor lookup is unavailable, rely on Tor's consensus Exit flag.
+      relay.allowsWeb = true;
+    }
+    return relay.allowsWeb;
+  }
+
   async #buildCircuitForCountry(country: string): Promise<string> {
     const consensus = await this.#ensureConsensus();
     const exits = consensus.exitsByCountry.get(country) ?? [];
@@ -463,9 +477,14 @@ export class TorGeoController {
     const fastExits = exits.filter((relay) => relay.flags.has("Fast"));
     const pool = fastExits.length ? [...fastExits] : [...exits];
     let lastError: unknown;
-    for (let attempt = 0; attempt < Math.min(MAX_CIRCUIT_RETRIES, pool.length); attempt++) {
+    let attempts = 0;
+    let probes = 0;
+    while (pool.length > 0 && attempts < MAX_CIRCUIT_RETRIES && probes < MAX_MICRODESC_PROBES) {
+      probes++;
       const exitIndex = Math.floor(Math.random() * pool.length);
       const exit = pool.splice(exitIndex, 1)[0]!;
+      if (!await this.#exitAllowsWeb(exit)) continue;
+      attempts++;
       const guardPool = consensus.guards.filter((relay) => relay.fingerprint !== exit.fingerprint && relay.prefix16 !== exit.prefix16);
       const guard = pickRandom(guardPool) ?? pickRandom(consensus.guards.filter((relay) => relay.fingerprint !== exit.fingerprint));
       const middlePool = consensus.middles.filter((relay) =>
