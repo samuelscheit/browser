@@ -1,7 +1,8 @@
 import { createServer } from "node:http";
 import { FabricError } from "@browser-fabric/contracts";
-import { loadEgressConfig, loadListenerEndpoints, type EgressPacPolicy, type EgressSidecarConfig, type PacRule } from "./config";
+import { loadEgressConfig, loadListenerEndpoints, type EgressListenerConfig, type EgressPacPolicy, type EgressProxyEndpoint, type EgressSidecarConfig, type PacRule } from "./config";
 import { startProxyListener, type ProxyListener } from "./proxy";
+import { TorGeoController } from "./tor-geo";
 
 const PAC_PORT = Number(process.env.FABRIC_EGRESS_PAC_PORT ?? 8080);
 const PAC_HOST = process.env.FABRIC_EGRESS_PAC_HOST?.trim() || "fabric-egress-sidecar";
@@ -94,36 +95,115 @@ export async function startEgressSidecar(options: StartEgressSidecarOptions): Pr
   if (bindHost !== "0.0.0.0" && bindHost !== "127.0.0.1") throw new Error("Fabric egress bind host must be 0.0.0.0 or 127.0.0.1");
   const config = options.config;
   const listenerPorts = new Map(config.listeners.map((listener) => [listener.id, listener.port]));
-  const listeners = await Promise.all(config.listeners.map(async (listener) => startProxyListener(listener, await loadListenerEndpoints(listener))));
+  const listenerConfigs = new Map<string, EgressListenerConfig>(config.listeners.map((listener) => [listener.id, listener]));
+  const listenerEndpoints = new Map<string, readonly EgressProxyEndpoint[]>();
+  const torControllers = new Map<string, TorGeoController>();
+  const listeners = await Promise.all(config.listeners.map(async (listener) => {
+    const endpoints = await loadListenerEndpoints(listener);
+    listenerEndpoints.set(listener.id, endpoints);
+    if (listener.torControl) torControllers.set(listener.id, new TorGeoController(listener.torControl));
+    return startProxyListener(listener, endpoints);
+  }));
   try {
     await Promise.all(listeners.map((listener) => listener.ready()));
   } catch (error) {
     await Promise.all(listeners.map((listener) => listener.close().catch(() => undefined)));
+    await Promise.all([...torControllers.values()].map((controller) => controller.close().catch(() => undefined)));
     throw error;
   }
+  const policyConfigs = new Map(config.policies.map((policy) => [policy.ref, policy]));
   const policies = new Map(config.policies.map((policy) => [policy.ref, pac(policy, listenerPorts, pacHost)]));
-  const http = createServer((request, response) => {
-    const url = new URL(request.url ?? "/", `http://${pacHost}:${configuredPort || 80}`);
-    if (request.method === "GET" && url.pathname === "/healthz") {
-      response.writeHead(200, { "content-type": contentType(url.pathname), "cache-control": "no-store" });
-      response.end(JSON.stringify({ status: "ok", listeners: listeners.map((listener) => listener.listener.id), policies: [...policies.keys()] }));
-      return;
+  const countryListeners = new Map<string, Promise<ProxyListener>>();
+  const MAX_COUNTRY_LISTENERS = 64;
+
+  const ensureCountryListener = async (listenerId: string, country: string): Promise<ProxyListener> => {
+    const key = `${listenerId}:${country}`;
+    const existing = countryListeners.get(key);
+    if (existing) return existing;
+    const base = listenerConfigs.get(listenerId);
+    const controller = torControllers.get(listenerId);
+    const endpoints = listenerEndpoints.get(listenerId) ?? [];
+    if (!base || !controller) {
+      throw new FabricError("validation_failed", `listener ${listenerId} does not support country-pinned Tor exits`, 400);
     }
-    if (request.method === "GET" && url.pathname.startsWith("/pac/")) {
-      let ref: string;
-      try { ref = decodeURIComponent(url.pathname.slice("/pac/".length)); } catch { ref = ""; }
-      const script = policies.get(ref);
-      if (!script) {
-        response.writeHead(404, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
-        response.end("not found");
+    if (countryListeners.size >= MAX_COUNTRY_LISTENERS) {
+      const oldestKey = countryListeners.keys().next().value;
+      if (oldestKey) {
+        const oldest = countryListeners.get(oldestKey);
+        countryListeners.delete(oldestKey);
+        void oldest?.then((item) => item.close().catch(() => undefined));
+      }
+    }
+    const started = (async () => {
+      const countryListener = startProxyListener(
+        { ...base, id: `${base.id}-${country.toLowerCase()}`, port: 0, bindHost: base.bindHost ?? bindHost },
+        endpoints,
+        {
+          onSocks5Connect: async (socket) => {
+            if (!socket.localPort) throw new FabricError("worker_unavailable", "SOCKS5 socket has no local port", 502);
+            return controller.bindSocketToCountry(socket.localPort, country);
+          },
+        },
+      );
+      await countryListener.ready();
+      return countryListener;
+    })();
+    countryListeners.set(key, started);
+    try {
+      return await started;
+    } catch (error) {
+      countryListeners.delete(key);
+      throw error;
+    }
+  };
+
+  const http = createServer((request, response) => {
+    void (async () => {
+      const url = new URL(request.url ?? "/", `http://${pacHost}:${configuredPort || 80}`);
+      if (request.method === "GET" && url.pathname === "/healthz") {
+        response.writeHead(200, { "content-type": contentType(url.pathname), "cache-control": "no-store" });
+        response.end(JSON.stringify({ status: "ok", listeners: listeners.map((listener) => listener.listener.id), policies: [...policies.keys()] }));
         return;
       }
-      response.writeHead(200, { "content-type": contentType(url.pathname), "cache-control": "no-store, max-age=0" });
-      response.end(script);
-      return;
-    }
-    response.writeHead(404, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
-    response.end("not found");
+      if (request.method === "GET" && url.pathname.startsWith("/pac/")) {
+        let ref: string;
+        try { ref = decodeURIComponent(url.pathname.slice("/pac/".length)); } catch { ref = ""; }
+        const countryParam = url.searchParams.get("country");
+        if (countryParam !== null) {
+          const country = countryParam.trim().toUpperCase();
+          const policy = policyConfigs.get(ref);
+          if (!/^[A-Z]{2}$/.test(country) || !policy || !torControllers.has(policy.defaultListenerId)) {
+            response.writeHead(404, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
+            response.end("not found");
+            return;
+          }
+          try {
+            const dynamic = await ensureCountryListener(policy.defaultListenerId, country);
+            const ports = new Map(listenerPorts);
+            ports.set(policy.defaultListenerId, dynamic.port);
+            const script = pac({ ...policy, fallbackListenerIds: undefined }, ports, pacHost);
+            response.writeHead(200, { "content-type": contentType(url.pathname), "cache-control": "no-store, max-age=0" });
+            response.end(script);
+            return;
+          } catch {
+            response.writeHead(503, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
+            response.end("unavailable");
+            return;
+          }
+        }
+        const script = policies.get(ref);
+        if (!script) {
+          response.writeHead(404, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
+          response.end("not found");
+          return;
+        }
+        response.writeHead(200, { "content-type": contentType(url.pathname), "cache-control": "no-store, max-age=0" });
+        response.end(script);
+        return;
+      }
+      response.writeHead(404, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
+      response.end("not found");
+    })();
   });
   await new Promise<void>((resolve, reject) => {
     http.once("error", reject);
@@ -132,6 +212,7 @@ export async function startEgressSidecar(options: StartEgressSidecarOptions): Pr
   const address = http.address();
   if (!address || typeof address === "string") {
     await Promise.all(listeners.map((listener) => listener.close().catch(() => undefined)));
+    await Promise.all([...torControllers.values()].map((controller) => controller.close().catch(() => undefined)));
     await new Promise<void>((resolve) => http.close(() => resolve()));
     throw new Error("Fabric egress PAC did not bind a TCP port");
   }
@@ -142,7 +223,12 @@ export async function startEgressSidecar(options: StartEgressSidecarOptions): Pr
     pacBaseUrl: `http://${pacHost}:${pacPort}`,
     listeners,
     close: async () => {
-      await Promise.all(listeners.map((listener) => listener.close().catch(() => undefined)));
+      const dynamic = await Promise.all([...countryListeners.values()].map((entry) => entry.catch(() => undefined)));
+      await Promise.all([
+        ...listeners.map((listener) => listener.close().catch(() => undefined)),
+        ...dynamic.filter((item): item is ProxyListener => Boolean(item)).map((item) => item.close().catch(() => undefined)),
+        ...[...torControllers.values()].map((controller) => controller.close().catch(() => undefined)),
+      ]);
       await new Promise<void>((resolve) => http.close(() => resolve()));
     },
   };

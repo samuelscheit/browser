@@ -285,6 +285,7 @@ components:
         profileRef: { type: string, pattern: '^profile_' }
         leaseMode: { type: string, enum: [writer, interactive, clone] }
         egressPolicyRef: { type: string, pattern: '^egress_' }
+        egressCountry: { type: string, pattern: '^[A-Za-z]{2}$', description: Optional ISO-3166 alpha-2 country code for country-pinned Tor egress. }
         artifactPolicyRef: { type: string, pattern: '^artifact-policy_' }
         maxExternalConnections: { type: integer, minimum: 1, maximum: 8, default: 1, description: Simultaneous external CDP clients this session allows. }
         metadata: { type: object, additionalProperties: { type: [string, number, boolean, 'null'] } }

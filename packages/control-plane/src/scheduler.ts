@@ -730,6 +730,7 @@ export class BrowserScheduler {
         ...(input.profileRef === undefined ? {} : { profileRef: input.profileRef }),
         leaseMode: input.leaseMode,
         egressPolicyRef: input.egressPolicyRef,
+        ...(input.egressCountry === undefined ? {} : { egressCountry: input.egressCountry }),
         artifactPolicyRef: input.artifactPolicyRef,
         metadata: structuredClone(metadata),
         status: "queued",

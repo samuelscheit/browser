@@ -22,7 +22,7 @@ export const egressSidecarListeners = {
  */
 export function internalEgressPacUrl(
   policy: EgressPolicy,
-  options: { baseUrl?: string; localWorker?: boolean } = {},
+  options: { baseUrl?: string; localWorker?: boolean; country?: string } = {},
 ): string {
   const fallback = options.localWorker ? "http://127.0.0.1:8080" : "http://fabric-egress-sidecar:8080";
   const value = options.baseUrl?.trim() || fallback;
@@ -35,6 +35,13 @@ export function internalEgressPacUrl(
     throw new FabricError("validation_failed", "the federated local worker must use a loopback Fabric egress PAC", 400);
   }
   base.pathname = `/pac/${encodeURIComponent(policy.ref)}`;
+  if (options.country) {
+    const normalized = options.country.trim().toUpperCase();
+    if (!/^[A-Z]{2}$/.test(normalized)) {
+      throw new FabricError("validation_failed", "Fabric egress country must be an ISO-3166 alpha-2 code", 400);
+    }
+    base.searchParams.set("country", normalized);
+  }
   return base.toString();
 }
 

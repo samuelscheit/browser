@@ -3,7 +3,17 @@
   "listeners": [
     { "id": "direct", "port": 11000, "mode": "direct" },
     { "id": "proxy", "port": 11001, "mode": "proxy", "upstreamSecretFile": "/run/secrets/egress_proxy_upstreams", "optional": true },
-    { "id": "tor", "port": 11002, "mode": "proxy", "upstreamUrls": ["socks5h://fabric-tor:9050"] },
+    {
+      "id": "tor",
+      "port": 11002,
+      "mode": "proxy",
+      "upstreamUrls": ["socks5h://fabric-tor:9050"],
+      "torControl": {
+        "host": "fabric-tor",
+        "port": 9051,
+        "cookieFile": "/run/tor-control/control_auth_cookie"
+      }
+    },
     { "id": "captcha-solver", "port": 11003, "mode": "direct", "allowedHostnameSuffixes": ["dbcapi.me", "anti-captcha.com", "ollama.samuelscheit.com"] }
   ],
   "policies": [

@@ -128,11 +128,13 @@ export class GenericBrowserRuntime implements BrowserRuntime {
     const managedCdpBridgePort = 9223;
     const managedBrowser = !worker.isLocal;
     const cdpPort = managedBrowser ? managedCdpBridgePort : chromiumDebugPort;
+    const egressCountry = session?.egressCountry;
     const environment: Record<string, string> = {
       FABRIC_WORKER_ID: worker.id,
       FABRIC_RUNTIME: recipe.runtime,
       FABRIC_RECIPE_REF: recipe.ref,
       FABRIC_EGRESS_POLICY_REF: policy.ref,
+      ...(egressCountry ? { FABRIC_EGRESS_COUNTRY: egressCountry } : {}),
       FABRIC_CDP_PORT: String(cdpPort),
       ...(session ? { FABRIC_SESSION_ID: session.id } : {}),
       ...(job ? { FABRIC_JOB_ID: job.id } : {})
@@ -176,7 +178,7 @@ export class GenericBrowserRuntime implements BrowserRuntime {
         // namespace sandbox instead, enabled by the dedicated reviewed seccomp
         // profile selected by the controller.
         ...(!worker.isLocal ? ["--disable-setuid-sandbox"] : []),
-        `--proxy-pac-url=${internalEgressPacUrl(policy, { baseUrl: process.env.FABRIC_EGRESS_PAC_BASE_URL, localWorker: worker.isLocal })}`,
+        `--proxy-pac-url=${internalEgressPacUrl(policy, { baseUrl: process.env.FABRIC_EGRESS_PAC_BASE_URL, localWorker: worker.isLocal, ...(egressCountry ? { country: egressCountry } : {}) })}`,
         "--proxy-auto-detect=false",
         "--proxy-bypass-list=<-loopback>",
         "--disable-quic",

@@ -3,8 +3,10 @@ import { createServer as createTcpServer, connect as connectNet, type Server, ty
 import { createServer as createHttpServer } from "node:http";
 import { loadListenerEndpoints, parseEgressConfig, parseProxyEndpoint } from "../apps/egress-sidecar/src/config";
 import { selectDialAddress, startProxyListener, type ProxyListener } from "../apps/egress-sidecar/src/proxy";
-import { pac } from "../apps/egress-sidecar/src/server";
-import { builtInEgressPolicies, egressSidecarListeners } from "@browser-fabric/policy";
+import { pac, startEgressSidecar } from "../apps/egress-sidecar/src/server";
+import { exitPolicyAllowsWeb, identityToFingerprint, parseConsensusRelays } from "../apps/egress-sidecar/src/tor-geo";
+import { parseBrowserSessionCreate } from "@browser-fabric/contracts";
+import { builtInEgressPolicies, egressSidecarListeners, internalEgressPacUrl } from "@browser-fabric/policy";
 
 const nextPort = (() => {
   let value = 24_000 + Math.floor(Math.random() * 1_000);
@@ -247,6 +249,191 @@ describe("Fabric egress sidecar", () => {
       await closeProxy(listener);
       for (const socket of sockets) socket.destroy();
       await close(socks);
+    }
+  });
+
+  test("pins Tor circuits to the requested country via ControlPort while keeping default Tor unpinned", async () => {
+    const idFor = (byte: number) => Buffer.alloc(20, byte).toString("base64").replace(/=+$/, "");
+    const guardFp = identityToFingerprint(idFor(0x11))!;
+    const middleFp = identityToFingerprint(idFor(0x22))!;
+    const plExitFp = identityToFingerprint(idFor(0x33))!;
+    const deExitFp = identityToFingerprint(idFor(0x44))!;
+    const consensus = [
+      `r GuardOne ${idFor(0x11)} digest 2026-12-02 12:00:00 198.51.100.1 9001 0`,
+      "s Fast Guard Running Stable Valid",
+      "p reject 1-65535",
+      `r MiddleOne ${idFor(0x22)} digest 2026-12-02 12:00:00 198.52.100.2 9001 0`,
+      "s Fast Running Stable Valid",
+      "p reject 1-65535",
+      `r PolandExit ${idFor(0x33)} digest 2026-12-02 12:00:00 203.0.113.10 9001 0`,
+      "s Exit Fast Running Stable Valid",
+      "p accept 80,443",
+      `r GermanyExit ${idFor(0x44)} digest 2026-12-02 12:00:00 203.0.114.20 9001 0`,
+      "s Exit Fast Running Stable Valid",
+      "p accept 80,443",
+    ].join("\r\n");
+
+    expect(parseConsensusRelays(consensus)).toHaveLength(4);
+    expect(exitPolicyAllowsWeb("p accept 80,443")).toBe(true);
+    expect(exitPolicyAllowsWeb("p accept 80")).toBe(false);
+    expect(exitPolicyAllowsWeb("p reject 1-65535")).toBe(false);
+    expect(exitPolicyAllowsWeb("p reject 25,119")).toBe(true);
+
+    const extendedPaths: string[] = [];
+    const attachedStreams: Array<{ streamId: string; circuitId: string }> = [];
+    let controlSocket: Socket | undefined;
+    let nextCircuitId = 100;
+    let nextStreamId = 1;
+
+    const control = createTcpServer((socket) => {
+      controlSocket = socket;
+      let buf = "";
+      socket.on("data", (chunk) => {
+        buf += chunk.toString("utf8");
+        for (;;) {
+          const idx = buf.indexOf("\r\n");
+          if (idx < 0) break;
+          const line = buf.slice(0, idx);
+          buf = buf.slice(idx + 2);
+          if (line.startsWith("AUTHENTICATE") || line.startsWith("SETEVENTS") || line.startsWith("SETCONF") || line.startsWith("CLOSESTREAM")) {
+            socket.write("250 OK\r\n");
+          } else if (line === "GETINFO ns/all") {
+            socket.write(`250+ns/all=\r\n${consensus}\r\n.\r\n250 OK\r\n`);
+          } else if (line.startsWith("GETINFO ip-to-country/")) {
+            const keys = line.slice("GETINFO ".length).split(" ");
+            const map: Record<string, string> = { "203.0.113.10": "pl", "203.0.114.20": "de" };
+            for (const key of keys) {
+              const ip = key.slice("ip-to-country/".length);
+              socket.write(`250-${key}=${map[ip] ?? "??"}\r\n`);
+            }
+            socket.write("250 OK\r\n");
+          } else if (line.startsWith("EXTENDCIRCUIT 0 ")) {
+            const path = line.slice("EXTENDCIRCUIT 0 ".length);
+            extendedPaths.push(path);
+            const id = String(nextCircuitId++);
+            socket.write(`250 EXTENDED ${id}\r\n`);
+            queueMicrotask(() => socket.write(`650 CIRC ${id} BUILT ${path}\r\n`));
+          } else if (line.startsWith("ATTACHSTREAM ")) {
+            const [, streamId, circuitId] = line.split(" ");
+            attachedStreams.push({ streamId: streamId!, circuitId: circuitId! });
+            socket.write("250 OK\r\n");
+          }
+        }
+      });
+    });
+
+    const socks = createTcpServer((socket) => {
+      let buffer = Buffer.alloc(0);
+      let greeted = false;
+      let connected = false;
+      socket.on("data", (chunk) => {
+        buffer = Buffer.concat([buffer, Buffer.from(chunk)]);
+        if (!greeted) {
+          if (buffer.length < 3) return;
+          socket.write(Buffer.from([5, 0]));
+          greeted = true;
+          buffer = buffer.subarray(3);
+        }
+        if (!connected && buffer.length >= 7 && buffer[0] === 5 && buffer[1] === 1) {
+          const length = buffer[4]!;
+          if (buffer.length < 7 + length) return;
+          const streamId = String(nextStreamId++);
+          controlSocket?.write(`650 STREAM ${streamId} NEW 0 example.test:80 SOURCE_ADDR=127.0.0.1:${socket.remotePort} PURPOSE=USER\r\n`);
+          socket.write(Buffer.from([5, 0, 0, 1, 127, 0, 0, 1, 0, 80]));
+          buffer = buffer.subarray(7 + length);
+          connected = true;
+        }
+        if (connected && buffer.includes("GET ")) {
+          socket.end("HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\ntor-ok");
+          buffer = Buffer.alloc(0);
+        }
+      });
+    });
+
+    const controlPort = await listen(control);
+    const socksPort = await listen(socks);
+    const directPort = nextPort();
+    const torPort = nextPort();
+    const sidecar = await startEgressSidecar({
+      pacPort: 0,
+      pacHost: "127.0.0.1",
+      bindHost: "127.0.0.1",
+      config: parseEgressConfig({
+        version: 1,
+        listeners: [
+          { id: "direct", port: directPort, mode: "direct" },
+          {
+            id: "tor",
+            port: torPort,
+            mode: "proxy",
+            upstreamUrls: [`socks5h://127.0.0.1:${socksPort}`],
+            torControl: { host: "127.0.0.1", port: controlPort, password: "test" },
+          },
+        ],
+        policies: [
+          { ref: "egress_direct@1", defaultListenerId: "direct" },
+          { ref: "egress_tor@1", defaultListenerId: "tor" },
+        ],
+      }),
+    });
+
+    try {
+      // Non-Tor policies reject ?country=PL fail-closed.
+      const nonTorPac = await fetch(`${sidecar.pacBaseUrl}/pac/egress_direct%401?country=PL`);
+      expect(nonTorPac.status).toBe(404);
+
+      // Country-pinned Tor PAC allocates a dedicated listener port.
+      const plPacRes = await fetch(`${sidecar.pacBaseUrl}/pac/egress_tor%401?country=PL`);
+      expect(plPacRes.status).toBe(200);
+      const plPacText = await plPacRes.text();
+      expect(plPacText).not.toContain("DIRECT");
+      const portMatch = /PROXY 127\.0\.0\.1:(\d+)/.exec(plPacText);
+      expect(portMatch).not.toBeNull();
+      const plProxyPort = Number(portMatch![1]);
+      expect(plProxyPort).not.toBe(torPort);
+
+      // Request through the PL listener builds a 3-hop circuit ending at PolandExit and attaches to it.
+      const plResponse = await rawProxyRequest(plProxyPort, "GET http://example.test/page HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n\r\n");
+      expect(plResponse).toContain("tor-ok");
+      expect(extendedPaths).toEqual([`$${guardFp},$${middleFp},$${plExitFp}`]);
+      expect(extendedPaths[0]).not.toContain(deExitFp);
+
+      // Unpinned default Tor listener attaches streams to circuit 0 (Tor's normal routing).
+      const defaultResponse = await rawProxyRequest(torPort, "GET http://example.test/page HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n\r\n");
+      expect(defaultResponse).toContain("tor-ok");
+      await Bun.sleep(50);
+      expect(attachedStreams).toEqual([
+        { streamId: "1", circuitId: "100" },
+        { streamId: "2", circuitId: "0" },
+      ]);
+
+      // A country with zero Tor exit relays fails closed (502), never falling back to another country.
+      const zzPacRes = await fetch(`${sidecar.pacBaseUrl}/pac/egress_tor%401?country=ZZ`);
+      expect(zzPacRes.status).toBe(200);
+      const zzPort = Number(/PROXY 127\.0\.0\.1:(\d+)/.exec(await zzPacRes.text())![1]);
+      const zzResponse = await rawProxyRequest(zzPort, "GET http://example.test/page HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n\r\n");
+      expect(zzResponse).toContain("502 Bad Gateway");
+
+      // Policy PAC URL builder & contract parser validate and normalize egressCountry.
+      const torPolicy = builtInEgressPolicies.find((entry) => entry.ref === "egress_tor@1")!;
+      expect(internalEgressPacUrl(torPolicy, { country: "pl" })).toBe("http://fabric-egress-sidecar:8080/pac/egress_tor%401?country=PL");
+      expect(() => internalEgressPacUrl(torPolicy, { country: "POL" })).toThrow();
+      const parsed = parseBrowserSessionCreate({
+        project: "project_test",
+        idempotencyKey: "k1",
+        runtime: "chrome",
+        browserRecipeRef: "recipe_chrome@1",
+        leaseMode: "clone",
+        egressPolicyRef: "egress_tor@1",
+        egressCountry: "pl",
+        artifactPolicyRef: "artifact-policy_standard-30-days@1",
+        ttlSeconds: 300,
+      });
+      expect(parsed.egressCountry).toBe("PL");
+    } finally {
+      await sidecar.close();
+      await close(socks);
+      await close(control);
     }
   });
 });

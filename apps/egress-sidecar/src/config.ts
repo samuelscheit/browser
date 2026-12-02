@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { FabricError } from "@browser-fabric/contracts";
+import type { TorControlConfig } from "./tor-geo";
 
 export type ProxyProtocol = "http" | "https" | "socks4" | "socks5" | "socks5h";
 
@@ -43,6 +44,8 @@ export interface EgressListenerConfig {
   optional?: boolean;
   /** Select one 0-based endpoint from a multi-entry secret such as a proxy pool. */
   upstreamIndex?: number;
+  /** Optional Tor ControlPort configuration enabling per-country exit pinning (`?country=CC`). */
+  torControl?: TorControlConfig;
 }
 
 export interface PacRule {
@@ -96,6 +99,27 @@ function hostnameSuffixes(value: unknown, name: string): string[] | undefined {
   return [...new Set(normalized)];
 }
 
+function parseTorControl(value: unknown, index: number, mode: "direct" | "proxy"): TorControlConfig | undefined {
+  if (value === undefined) return undefined;
+  if (mode !== "proxy") fail(`listeners[${index}].torControl requires proxy mode`);
+  if (value === null || typeof value !== "object" || Array.isArray(value)) fail(`listeners[${index}].torControl must be an object`);
+  const raw = value as Record<string, unknown>;
+  const host = string(raw.host, `listeners[${index}].torControl.host`, 253);
+  const port = raw.port;
+  if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65_535) fail(`listeners[${index}].torControl.port is invalid`);
+  const cookieFile = raw.cookieFile === undefined ? undefined : string(raw.cookieFile, `listeners[${index}].torControl.cookieFile`, 512);
+  if (cookieFile && !cookieFile.startsWith("/run/") && !(process.env.FABRIC_EGRESS_LOCAL_MODE === "1" && cookieFile.startsWith("/") && !cookieFile.includes(".."))) {
+    fail(`listeners[${index}].torControl.cookieFile must be under /run/`);
+  }
+  const password = raw.password === undefined ? undefined : string(raw.password, `listeners[${index}].torControl.password`, 256);
+  return {
+    host,
+    port,
+    ...(cookieFile === undefined ? {} : { cookieFile }),
+    ...(password === undefined ? {} : { password }),
+  };
+}
+
 function parseListener(value: unknown, index: number): EgressListenerConfig {
   if (value === null || typeof value !== "object" || Array.isArray(value)) fail(`listeners[${index}] must be an object`);
   const raw = value as Record<string, unknown>;
@@ -124,6 +148,7 @@ function parseListener(value: unknown, index: number): EgressListenerConfig {
   if (preferredAddressFamily !== undefined && mode !== "direct") fail(`listeners[${index}].preferredAddressFamily is supported only for direct listeners`);
   if (raw.fallbackToDirect === true && mode !== "proxy") fail(`listeners[${index}].fallbackToDirect requires proxy mode`);
   if (upstreamIndex !== undefined && (!Number.isInteger(upstreamIndex) || (upstreamIndex as number) < 0 || (upstreamIndex as number) > 63)) fail(`listeners[${index}].upstreamIndex is invalid`);
+  const torControl = parseTorControl(raw.torControl, index, mode);
   return {
     id,
     port,
@@ -137,6 +162,7 @@ function parseListener(value: unknown, index: number): EgressListenerConfig {
     ...(raw.fallbackToDirect === true ? { fallbackToDirect: true } : {}),
     ...(optional ? { optional: true } : {}),
     ...(upstreamIndex === undefined ? {} : { upstreamIndex: upstreamIndex as number }),
+    ...(torControl === undefined ? {} : { torControl }),
   };
 }
 

@@ -304,6 +304,8 @@ export interface BrowserSessionCreateInput {
   profileRef?: ProfileRef;
   leaseMode: LeaseMode;
   egressPolicyRef: EgressPolicyRef;
+  /** Optional ISO-3166 alpha-2 exit country code (e.g. "PL") for geo-capable egress policies such as Tor. */
+  egressCountry?: string;
   artifactPolicyRef: ArtifactPolicyRef;
   /** Maximum simultaneous external CDP clients for this session, 1 to MAX_EXTERNAL_CDP_CONNECTIONS. Defaults to one. */
   maxExternalConnections?: number;
@@ -320,6 +322,8 @@ export interface BrowserSession {
   profileRef?: ProfileRef;
   leaseMode: LeaseMode;
   egressPolicyRef: EgressPolicyRef;
+  /** Optional ISO-3166 alpha-2 exit country code (e.g. "PL") for geo-capable egress policies such as Tor. */
+  egressCountry?: string;
   artifactPolicyRef: ArtifactPolicyRef;
   metadata: Record<string, string | number | boolean | null>;
   status: BrowserSessionStatus;

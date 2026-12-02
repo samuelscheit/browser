@@ -13,8 +13,14 @@ const STICKY_CLIENT_TTL_MS = 2 * 60 * 60_000;
 
 export interface ProxyListener {
   readonly listener: EgressListenerConfig;
+  readonly port: number;
   ready(): Promise<void>;
   close(): Promise<void>;
+}
+
+export interface ProxyListenerOptions {
+  /** Hook run after a SOCKS5 upstream TCP socket connects (with `socket.localPort` assigned) and before CONNECT is sent. */
+  onSocks5Connect?: (socket: Socket) => Promise<() => void>;
 }
 
 interface ParsedRequest {
@@ -291,32 +297,48 @@ function readExact(socket: Socket, length: number): Promise<Buffer> {
   });
 }
 
-async function connectSocks5(endpoint: EgressProxyEndpoint, target: Target, allowPrivateTargets: boolean): Promise<Socket> {
+async function connectSocks5(
+  endpoint: EgressProxyEndpoint,
+  target: Target,
+  allowPrivateTargets: boolean,
+  onSocks5Connect?: ProxyListenerOptions["onSocks5Connect"],
+): Promise<Socket> {
   const socket = await connectSocket(endpoint.host, endpoint.port);
-  const auth = Boolean(endpoint.username || endpoint.password);
-  socket.write(Buffer.from([5, auth ? 2 : 1, ...(auth ? [0, 2] : [0])]));
-  const greeting = await readExact(socket, 2);
-  if (greeting[0] !== 5 || greeting[1] === 0xff) { socket.destroy(); throw failure("SOCKS5 upstream rejected authentication", 502); }
-  if (greeting[1] === 2) {
-    const username = Buffer.from(endpoint.username ?? "", "utf8");
-    const password = Buffer.from(endpoint.password ?? "", "utf8");
-    if (username.byteLength > 255 || password.byteLength > 255 || password.byteLength === 0) { socket.destroy(); throw failure("SOCKS5 credential shape is invalid", 502); }
-    socket.write(Buffer.concat([Buffer.from([1, username.byteLength]), username, Buffer.from([password.byteLength]), password]));
-    const authResponse = await readExact(socket, 2);
-    if (authResponse[1] !== 0) { socket.destroy(); throw failure("SOCKS5 upstream rejected credentials", 502); }
-  } else if (greeting[1] !== 0) { socket.destroy(); throw failure("SOCKS5 upstream selected an unsupported authentication method", 502); }
-  const remoteDns = endpoint.protocol === "socks5h";
-  const address = remoteDns ? undefined : await resolvePublicHost(target.host, allowPrivateTargets);
-  const targetAddress = socksAddress(target, remoteDns, address);
-  const port = Buffer.allocUnsafe(2);
-  port.writeUInt16BE(target.port);
-  socket.write(Buffer.concat([Buffer.from([5, 1, 0]), targetAddress, port]));
-  const head = await readExact(socket, 4);
-  if (head[0] !== 5 || head[1] !== 0) { socket.destroy(); throw failure("SOCKS5 upstream rejected CONNECT", 502); }
-  const addressLength = head[3] === 1 ? 4 : head[3] === 3 ? (await readExact(socket, 1))[0]! : head[3] === 4 ? 16 : 0;
-  if (!addressLength) { socket.destroy(); throw failure("SOCKS5 upstream response is invalid", 502); }
-  await readExact(socket, addressLength + 2);
-  return socket;
+  let releaseHook: (() => void) | undefined;
+  try {
+    if (onSocks5Connect) {
+      releaseHook = await onSocks5Connect(socket);
+      socket.once("close", releaseHook);
+    }
+    const auth = Boolean(endpoint.username || endpoint.password);
+    socket.write(Buffer.from([5, auth ? 2 : 1, ...(auth ? [0, 2] : [0])]));
+    const greeting = await readExact(socket, 2);
+    if (greeting[0] !== 5 || greeting[1] === 0xff) { socket.destroy(); throw failure("SOCKS5 upstream rejected authentication", 502); }
+    if (greeting[1] === 2) {
+      const username = Buffer.from(endpoint.username ?? "", "utf8");
+      const password = Buffer.from(endpoint.password ?? "", "utf8");
+      if (username.byteLength > 255 || password.byteLength > 255 || password.byteLength === 0) { socket.destroy(); throw failure("SOCKS5 credential shape is invalid", 502); }
+      socket.write(Buffer.concat([Buffer.from([1, username.byteLength]), username, Buffer.from([password.byteLength]), password]));
+      const authResponse = await readExact(socket, 2);
+      if (authResponse[1] !== 0) { socket.destroy(); throw failure("SOCKS5 upstream rejected credentials", 502); }
+    } else if (greeting[1] !== 0) { socket.destroy(); throw failure("SOCKS5 upstream selected an unsupported authentication method", 502); }
+    const remoteDns = endpoint.protocol === "socks5h";
+    const address = remoteDns ? undefined : await resolvePublicHost(target.host, allowPrivateTargets);
+    const targetAddress = socksAddress(target, remoteDns, address);
+    const port = Buffer.allocUnsafe(2);
+    port.writeUInt16BE(target.port);
+    socket.write(Buffer.concat([Buffer.from([5, 1, 0]), targetAddress, port]));
+    const head = await readExact(socket, 4);
+    if (head[0] !== 5 || head[1] !== 0) { socket.destroy(); throw failure("SOCKS5 upstream rejected CONNECT", 502); }
+    const addressLength = head[3] === 1 ? 4 : head[3] === 3 ? (await readExact(socket, 1))[0]! : head[3] === 4 ? 16 : 0;
+    if (!addressLength) { socket.destroy(); throw failure("SOCKS5 upstream response is invalid", 502); }
+    await readExact(socket, addressLength + 2);
+    return socket;
+  } catch (error) {
+    releaseHook?.();
+    if (!socket.destroyed) socket.destroy();
+    throw error;
+  }
 }
 
 async function connectSocks4(endpoint: EgressProxyEndpoint, target: Target, allowPrivateTargets: boolean): Promise<Socket> {
@@ -335,10 +357,15 @@ async function connectSocks4(endpoint: EgressProxyEndpoint, target: Target, allo
   return socket;
 }
 
-async function connectViaEndpoint(endpoint: EgressProxyEndpoint, target: Target, allowPrivateTargets: boolean): Promise<{ socket: Socket; rest?: Buffer }> {
+async function connectViaEndpoint(
+  endpoint: EgressProxyEndpoint,
+  target: Target,
+  allowPrivateTargets: boolean,
+  options?: ProxyListenerOptions,
+): Promise<{ socket: Socket; rest?: Buffer }> {
   if (endpoint.protocol === "http" || endpoint.protocol === "https") return connectHttpProxy(endpoint, target);
   if (endpoint.protocol === "socks4") return { socket: await connectSocks4(endpoint, target, allowPrivateTargets) };
-  return { socket: await connectSocks5(endpoint, target, allowPrivateTargets) };
+  return { socket: await connectSocks5(endpoint, target, allowPrivateTargets, options?.onSocks5Connect) };
 }
 
 /**
@@ -351,6 +378,7 @@ async function connectViaListener(
   endpoints: readonly EgressProxyEndpoint[],
   target: Target,
   selection: StickySelection | undefined,
+  options?: ProxyListenerOptions,
 ): Promise<{ socket: Socket; rest?: Buffer; selectedIndex?: number }> {
   if (listener.allowedHostnameSuffixes?.length) {
     const hostname = target.host.toLowerCase().replace(/^\[|\]$/g, "");
@@ -369,7 +397,7 @@ async function connectViaListener(
     const endpoint = endpoints[index];
     if (!endpoint) continue;
     try {
-      const connected = await connectViaEndpoint(endpoint, target, listener.allowPrivateTargets === true);
+      const connected = await connectViaEndpoint(endpoint, target, listener.allowPrivateTargets === true, options);
       return { ...connected, selectedIndex: index };
     } catch (error) {
       lastError = error;
@@ -418,10 +446,11 @@ async function handleConnect(
   endpoints: readonly EgressProxyEndpoint[],
   selection: StickySelection | undefined,
   rememberSelection: (index: number | undefined) => void,
+  options?: ProxyListenerOptions,
 ): Promise<void> {
   const target = parseAuthority(request.target);
   assertPublicTarget(target, listener.allowPrivateTargets === true);
-  const connection = await connectViaListener(listener, endpoints, target, selection);
+  const connection = await connectViaListener(listener, endpoints, target, selection, options);
   rememberSelection(connection.selectedIndex);
   client.write("HTTP/1.1 200 Connection Established\r\nProxy-Agent: Browser-Fabric\r\n\r\n");
   tunnel(client, connection.socket, request.rest, connection.rest);
@@ -434,17 +463,18 @@ async function handleHttp(
   endpoints: readonly EgressProxyEndpoint[],
   selection: StickySelection | undefined,
   rememberSelection: (index: number | undefined) => void,
+  options?: ProxyListenerOptions,
 ): Promise<void> {
   const target = parseHttpTarget(request.target);
   assertPublicTarget(target, listener.allowPrivateTargets === true);
   const rewritten = `${request.method} ${target.pathname} ${request.version}\r\n${cleanHeaders(request.headers, connectionCloseHeader(request.headers)).join("\r\n")}\r\n\r\n`;
-  const connection = await connectViaListener(listener, endpoints, target, selection);
+  const connection = await connectViaListener(listener, endpoints, target, selection, options);
   rememberSelection(connection.selectedIndex);
   tunnel(client, connection.socket, Buffer.concat([Buffer.from(rewritten, "latin1"), request.rest]), connection.rest);
 }
 
 /** Start a fail-closed internal forward proxy listener for one immutable egress policy route. */
-export function startProxyListener(listener: EgressListenerConfig, endpoints: readonly EgressProxyEndpoint[]): ProxyListener {
+export function startProxyListener(listener: EgressListenerConfig, endpoints: readonly EgressProxyEndpoint[], options?: ProxyListenerOptions): ProxyListener {
   const sticky = new Map<string, StickySelection>();
   // Each client address keeps the upstream it last succeeded with, so one browser does not hop
   // between exits of a proxy list mid-session.
@@ -476,17 +506,23 @@ export function startProxyListener(listener: EgressListenerConfig, endpoints: re
         client.setTimeout(0);
         const key = connectionKey(client);
         const selection = selectionFor(key);
-        if (request.method === "CONNECT") await handleConnect(client, request, listener, endpoints, selection, (index) => rememberFor(key, index));
-        else await handleHttp(client, request, listener, endpoints, selection, (index) => rememberFor(key, index));
+        if (request.method === "CONNECT") await handleConnect(client, request, listener, endpoints, selection, (index) => rememberFor(key, index), options);
+        else await handleHttp(client, request, listener, endpoints, selection, (index) => rememberFor(key, index), options);
       } catch (error) {
         const status = error instanceof FabricError ? error.status : 502;
         writeResponse(client, status === 403 ? 403 : status === 400 ? 400 : 502, "Bad Gateway");
       }
     })();
   });
+  let boundPort = listener.port;
   const ready = new Promise<void>((resolve, reject) => {
     const onError = (error: Error) => { cleanup(); reject(error); };
-    const onListening = () => { cleanup(); resolve(); };
+    const onListening = () => {
+      cleanup();
+      const address = server.address();
+      if (address && typeof address !== "string") boundPort = address.port;
+      resolve();
+    };
     const cleanup = () => { server.removeListener("error", onError); server.removeListener("listening", onListening); };
     server.once("error", onError);
     server.once("listening", onListening);
@@ -497,6 +533,7 @@ export function startProxyListener(listener: EgressListenerConfig, endpoints: re
   server.on("error", () => undefined);
   return {
     listener,
+    get port() { return boundPort; },
     ready: () => ready,
     close: () => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())),
   };

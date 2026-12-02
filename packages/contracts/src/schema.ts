@@ -91,9 +91,19 @@ function secureHttpsUrl(value: unknown, name: string): string {
   return parsed;
 }
 
+function optionalCountryCode(value: unknown, name: string): string | undefined {
+  if (value === undefined) return undefined;
+  const normalized = string(value, name, 8).toUpperCase();
+  if (!/^[A-Z]{2}$/.test(normalized)) {
+    throw new FabricError("validation_failed", `${name} must be an ISO-3166 alpha-2 country code`, 400);
+  }
+  return normalized;
+}
+
 export function parseBrowserSessionCreate(value: unknown): BrowserSessionCreateInput {
   const input = object(value, "request");
   const metadata = optionalObject(input.metadata, "metadata");
+  const egressCountry = optionalCountryCode(input.egressCountry, "egressCountry");
   return {
     project: id<ProjectId>(input.project, "project", "project"),
     idempotencyKey: string(input.idempotencyKey, "idempotencyKey", 255),
@@ -102,6 +112,7 @@ export function parseBrowserSessionCreate(value: unknown): BrowserSessionCreateI
     ...(input.profileRef === undefined ? {} : { profileRef: id<ProfileRef>(input.profileRef, "profileRef", "profile") }),
     leaseMode: enumValue(input.leaseMode, "leaseMode", leaseModes) as LeaseMode,
     egressPolicyRef: id<EgressPolicyRef>(input.egressPolicyRef, "egressPolicyRef", "egress"),
+    ...(egressCountry === undefined ? {} : { egressCountry }),
     artifactPolicyRef: id<ArtifactPolicyRef>(input.artifactPolicyRef, "artifactPolicyRef", "artifact-policy"),
     maxExternalConnections: input.maxExternalConnections === undefined ? 1 : positiveInt(input.maxExternalConnections, "maxExternalConnections", 1, MAX_EXTERNAL_CDP_CONNECTIONS),
     ...(metadata === undefined ? {} : { metadata }),

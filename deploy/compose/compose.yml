@@ -396,6 +396,7 @@ services:
         source: ${FABRIC_EGRESS_CONFIG_PATH:-./egress-sidecar.json}
         target: /etc/browser-fabric/egress-sidecar.json
         read_only: true
+      - fabric_tor_control:/run/tor-control:ro
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=256m,mode=1770,uid=10001,gid=10001
     mem_limit: 1024m
@@ -410,8 +411,10 @@ services:
       context: ../..
       dockerfile: deploy/compose/tor.Dockerfile
     networks: [fabric-egress, fabric-egress-external]
-    # The image runs Tor as fabric-tor. A 1777 tmpfs lets Tor recreate its private /tmp/tor-data
-    # directory after the tmpfs hides the image layer.
+    volumes:
+      - fabric_tor_control:/run/tor-control
+    # The image runs Tor as fabric-tor (10001:10001). A 1777 tmpfs lets Tor recreate its private
+    # /tmp/tor-data directory after the tmpfs hides the image layer.
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777
     mem_limit: 256m
@@ -526,6 +529,11 @@ volumes:
   # Profile records store the unprefixed volume names; never let Compose rewrite them.
   profile_default:
     name: profile_default
+  fabric_tor_control:
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=4m,uid=10001,gid=10001,mode=0750
 
 secrets:
   fabric_db_url: { file: "${FABRIC_SECRETS_DIR:-./secrets}/fabric_db_url" }

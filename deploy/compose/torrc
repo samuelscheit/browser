@@ -1,5 +1,11 @@
 # Fabric-owned Tor client. It is reachable only on the egress network and has no published port.
 SocksPort 0.0.0.0:9050
+ControlPort 0.0.0.0:9051
+CookieAuthentication 1
+CookieAuthFile /run/tor-control/control_auth_cookie
+CookieAuthFileGroupReadable 1
+GeoIPFile /usr/share/tor/geoip
+GeoIPv6File /usr/share/tor/geoip6
 DataDirectory /tmp/tor-data
 PidFile /tmp/tor.pid
 RunAsDaemon 0
