@@ -5,8 +5,10 @@ import {
   CaptchaGuardian,
   ChromiumProcessSupervisor,
   RECAPTCHA_V2_PROBE_SCRIPT,
+  WEBGL_IDENTITIES,
   WEBGL_RENDERER,
   WEBGL_VENDOR,
+  webglIdentityForPlatform,
   captchaGuardianSpecFromEnvironment,
   defaultCaptchaGuardianSpec,
   resolveBrowserWebSocketEndpoint,
@@ -620,6 +622,9 @@ test.skipIf(!browserIntegration)("real Chromium reports an ordinary GPU to a pag
       window.firstScript = {
         vendor: gl.getParameter(info.UNMASKED_VENDOR_WEBGL),
         renderer: gl.getParameter(info.UNMASKED_RENDERER_WEBGL),
+        maskedRenderer: gl.getParameter(gl.RENDERER),
+        platform: navigator.platform,
+        userAgent: navigator.userAgent,
         version: gl.getParameter(gl.VERSION),
         source: WebGLRenderingContext.prototype.getParameter.toString(),
         name: WebGLRenderingContext.prototype.getParameter.name,
@@ -636,9 +641,10 @@ test.skipIf(!browserIntegration)("real Chromium reports an ordinary GPU to a pag
     await page.goto(`data:text/html,${encodeURIComponent(kit)}`, { waitUntil: "domcontentloaded", timeout: 10_000 });
     const firstScript = await page.waitForFunction(() => (window as any).firstScript, { timeout: 10_000 }).then((handle) => handle.jsonValue()) as Record<string, unknown>;
 
+    const expected = webglIdentityForPlatform(String(firstScript.platform), String(firstScript.userAgent));
     expect(firstScript).toMatchObject({
-      vendor: WEBGL_VENDOR,
-      renderer: WEBGL_RENDERER,
+      vendor: expected.vendor,
+      renderer: expected.renderer,
       source: "function getParameter() { [native code] }",
       name: "getParameter",
       length: 1,
@@ -647,10 +653,32 @@ test.skipIf(!browserIntegration)("real Chromium reports an ordinary GPU to a pag
       toStringOfToString: "function toString() { [native code] }",
       ordinary: "function sample() { return 1; }",
     });
+    expect(String(firstScript.maskedRenderer)).not.toMatch(/swiftshader|llvmpipe|lavapipe|softpipe|software/i);
     expect(String(firstScript.version)).toStartWith("WebGL 1.0");
+
+    // Overriding the platform via CDP switches the reported GPU to match that OS.
+    const cdp = await page.createCDPSession();
+    await cdp.send("Emulation.setUserAgentOverride", {
+      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36",
+      platform: "Win32",
+    });
+    const windowsWebgl = await page.evaluate(() => {
+      const gl = document.createElement("canvas").getContext("webgl")!;
+      const info = gl.getExtension("WEBGL_debug_renderer_info")!;
+      return { vendor: gl.getParameter(info.UNMASKED_VENDOR_WEBGL), renderer: gl.getParameter(info.UNMASKED_RENDERER_WEBGL) };
+    });
+    expect(windowsWebgl).toEqual(WEBGL_IDENTITIES.windows);
   } finally {
     await browser?.disconnect().catch(() => undefined);
     if (processId) await supervisor.stop(processId);
     await supervisor.stopAll();
   }
 }, 120_000);
+
+test("webglIdentityForPlatform selects a realistic GPU for every supported OS", () => {
+  expect(webglIdentityForPlatform("Linux x86_64")).toEqual({ vendor: WEBGL_VENDOR, renderer: WEBGL_RENDERER });
+  expect(webglIdentityForPlatform("Win32")).toEqual(WEBGL_IDENTITIES.windows);
+  expect(webglIdentityForPlatform("MacIntel")).toEqual(WEBGL_IDENTITIES.macos);
+  expect(webglIdentityForPlatform("iPhone")).toEqual(WEBGL_IDENTITIES.ios);
+  expect(webglIdentityForPlatform("Linux armv81", "Mozilla/5.0 (Linux; Android 14) Chrome/141.0.0.0 Mobile")).toEqual(WEBGL_IDENTITIES.android);
+});

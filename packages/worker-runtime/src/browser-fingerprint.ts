@@ -2,13 +2,32 @@
  * Fabric Chromium runs on servers without a GPU, so WebGL falls back to
  * SwiftShader and reports it as the unmasked renderer. Bot checks treat
  * "SwiftShader" (like "llvmpipe") as proof of automation and serve a block page
- * or a decoy. Every Fabric page therefore reports the integrated Intel GPU of an
- * ordinary Linux desktop, which matches the Linux Chrome User-Agent Fabric
- * presents. Only the two unmasked identification strings change; rendering and
- * every other WebGL parameter stay real.
+ * or a decoy. Every Fabric page therefore reports a realistic GPU matching the
+ * active navigator platform/User-Agent (Linux Mesa by default, Direct3D11 on
+ * Windows, Apple Metal on macOS, Apple GPU on iOS, Adreno on Android), and
+ * masks any software-renderer string leaked through gl.RENDERER as well. Only
+ * the vendor/renderer identification strings change; rendering and every other
+ * WebGL parameter stay real.
  */
 export const WEBGL_VENDOR = "Google Inc. (Intel)";
 export const WEBGL_RENDERER = "ANGLE (Intel, Mesa Intel(R) UHD Graphics 620 (KBL GT2), OpenGL 4.6)";
+
+export const WEBGL_IDENTITIES = {
+  linux: { vendor: WEBGL_VENDOR, renderer: WEBGL_RENDERER },
+  windows: { vendor: "Google Inc. (Intel)", renderer: "ANGLE (Intel, Intel(R) UHD Graphics 620 (0x00005917) Direct3D11 vs_5_0 ps_5_0, D3D11)" },
+  macos: { vendor: "Google Inc. (Apple)", renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)" },
+  ios: { vendor: "Apple Inc.", renderer: "Apple GPU" },
+  android: { vendor: "Qualcomm", renderer: "Adreno (TM) 740" },
+} as const;
+
+export function webglIdentityForPlatform(platform: string, userAgent = ""): { vendor: string; renderer: string } {
+  const combined = `${platform} ${userAgent}`;
+  if (/\b(?:iPhone|iPad|iPod)\b/i.test(combined)) return WEBGL_IDENTITIES.ios;
+  if (/\bAndroid\b/i.test(combined)) return WEBGL_IDENTITIES.android;
+  if (/\b(?:Win32|Win64|Windows)\b/i.test(combined)) return WEBGL_IDENTITIES.windows;
+  if (/\b(?:MacIntel|Macintosh|Mac OS X)\b/i.test(combined)) return WEBGL_IDENTITIES.macos;
+  return WEBGL_IDENTITIES.linux;
+}
 
 /**
  * Main-world document-start script. getParameter is wrapped in a Proxy so the
@@ -18,9 +37,20 @@ export const WEBGL_RENDERER = "ANGLE (Intel, Mesa Intel(R) UHD Graphics 620 (KBL
  * Applying it twice to one document only nests a second transparent Proxy.
  */
 export const BROWSER_FINGERPRINT_SCRIPT = `(() => {
+  const VENDOR = 0x1f00;
+  const RENDERER = 0x1f01;
   const UNMASKED_VENDOR = 0x9245;
   const UNMASKED_RENDERER = 0x9246;
-  const identity = { [UNMASKED_VENDOR]: ${JSON.stringify(WEBGL_VENDOR)}, [UNMASKED_RENDERER]: ${JSON.stringify(WEBGL_RENDERER)} };
+  const SOFTWARE_RENDERER = /swiftshader|llvmpipe|lavapipe|softpipe|basic render driver|software/i;
+  const IDENTITIES = ${JSON.stringify(WEBGL_IDENTITIES)};
+  const pickIdentity = () => {
+    const combined = ((typeof navigator !== 'undefined' && navigator.platform) || '') + ' ' + ((typeof navigator !== 'undefined' && navigator.userAgent) || '');
+    if (/\\b(?:iPhone|iPad|iPod)\\b/i.test(combined)) return IDENTITIES.ios;
+    if (/\\bAndroid\\b/i.test(combined)) return IDENTITIES.android;
+    if (/\\b(?:Win32|Win64|Windows)\\b/i.test(combined)) return IDENTITIES.windows;
+    if (/\\b(?:MacIntel|Macintosh|Mac OS X)\\b/i.test(combined)) return IDENTITIES.macos;
+    return IDENTITIES.linux;
+  };
   const originals = new WeakMap();
   const toString = Function.prototype.toString;
   try {
@@ -47,9 +77,17 @@ export const BROWSER_FINGERPRINT_SCRIPT = `(() => {
         apply(target, self, args) {
           const name = args[0];
           if ((name === UNMASKED_VENDOR || name === UNMASKED_RENDERER) && self && self.getExtension('WEBGL_debug_renderer_info')) {
-            return identity[name];
+            const id = pickIdentity();
+            return name === UNMASKED_VENDOR ? id.vendor : id.renderer;
           }
-          return Reflect.apply(target, self, args);
+          const result = Reflect.apply(target, self, args);
+          if (name === RENDERER && typeof result === 'string' && SOFTWARE_RENDERER.test(result)) {
+            return 'WebKit WebGL';
+          }
+          if (name === VENDOR && typeof result === 'string' && SOFTWARE_RENDERER.test(result)) {
+            return 'WebKit';
+          }
+          return result;
         },
       });
       originals.set(wrapped, getParameter);
