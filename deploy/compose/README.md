@@ -83,6 +83,17 @@ granted the default project.
   [docs/catalog.md](../../docs/catalog.md).
 - **Capacity:** `FABRIC_MAX_ACTIVE_BROWSER_LEASES` (1–8) in `.env`; the worker's `capacity` in
   `workers/chrome/config/worker.json` (0–4), applied with `./bootstrap-secrets.sh` and a recreate.
+- **A residential exit through a Tailscale exit node:** run `tailscale/tailscale` with
+  `TS_USERSPACE=true` and `TS_SOCKS5_SERVER=:1055`, point a proxy listener at
+  `socks5h://<service>:1055` and give it `"tailscaleExitGuard": { "socketPath": "/run/tailscale/tailscaled.sock" }`
+  with the socket directory on a volume both containers mount. The guard admits a connection only
+  while an IP echo fetched through the exit answers with an address other than the server's own and
+  tailscaled shows the exit node selected and advertising. Its watchdog heals a stale exit by
+  re-selecting the exit node, then restarting tailscaled, which needs two things of the exit
+  container: the sidecar's uid (`user: '10001:10001'`, so tailscaled grants the sidecar localapi
+  writes; chown its state volume once) and `/etc/tailscale/syspolicy.json` containing
+  `{"AllowTailscaledRestart": true}` plus a restart policy. `GET /healthz/exit/<listener>` on port
+  8080 answers 200 only while the guard passes, for the exit container's healthcheck.
 
 ## Security notes
 

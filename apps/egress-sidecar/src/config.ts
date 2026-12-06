@@ -47,7 +47,10 @@ export interface EgressListenerConfig {
   upstreamIndex?: number;
   /** Optional Tor ControlPort configuration enabling per-country exit pinning (`?country=CC`). */
   torControl?: TorControlConfig;
-  /** Optional Tailscale localapi Unix socket guard that fails closed unless the exit node is online and advertising. */
+  /**
+   * Optional fail-closed guard and self-healing watchdog for a userspace Tailscale exit behind this
+   * listener's SOCKS upstream (localapi Unix socket plus egress-IP probes).
+   */
   tailscaleExitGuard?: TailscaleExitGuardConfig;
 }
 
@@ -123,9 +126,10 @@ function parseTorControl(value: unknown, index: number, mode: "direct" | "proxy"
   };
 }
 
-function parseTailscaleExitGuard(value: unknown, index: number, mode: "direct" | "proxy"): TailscaleExitGuardConfig | undefined {
+function parseTailscaleExitGuard(value: unknown, index: number, mode: "direct" | "proxy", fallbackToDirect: boolean): TailscaleExitGuardConfig | undefined {
   if (value === undefined) return undefined;
   if (mode !== "proxy") fail(`listeners[${index}].tailscaleExitGuard requires proxy mode`);
+  if (fallbackToDirect) fail(`listeners[${index}].tailscaleExitGuard cannot be combined with fallbackToDirect`);
   if (value === null || typeof value !== "object" || Array.isArray(value)) fail(`listeners[${index}].tailscaleExitGuard must be an object`);
   const raw = value as Record<string, unknown>;
   const socketPath = string(raw.socketPath, `listeners[${index}].tailscaleExitGuard.socketPath`, 512);
@@ -136,9 +140,19 @@ function parseTailscaleExitGuard(value: unknown, index: number, mode: "direct" |
   if (cacheMs !== undefined && (typeof cacheMs !== "number" || !Number.isInteger(cacheMs) || cacheMs < 0 || cacheMs > 60_000)) {
     fail(`listeners[${index}].tailscaleExitGuard.cacheMs is invalid`);
   }
+  const ipEchoUrls = strings(raw.ipEchoUrls, `listeners[${index}].tailscaleExitGuard.ipEchoUrls`);
+  if (ipEchoUrls !== undefined) {
+    if (ipEchoUrls.length < 1 || ipEchoUrls.length > 8) fail(`listeners[${index}].tailscaleExitGuard.ipEchoUrls must contain one to eight URLs`);
+    for (const url of ipEchoUrls) {
+      let parsed: URL | undefined;
+      try { parsed = new URL(url); } catch { parsed = undefined; }
+      if (parsed?.protocol !== "http:" || !parsed.hostname || parsed.username || parsed.password) fail(`listeners[${index}].tailscaleExitGuard.ipEchoUrls must be plain http URLs`);
+    }
+  }
   return {
     socketPath,
     ...(cacheMs === undefined ? {} : { cacheMs }),
+    ...(ipEchoUrls === undefined ? {} : { ipEchoUrls }),
   };
 }
 
@@ -171,7 +185,7 @@ function parseListener(value: unknown, index: number): EgressListenerConfig {
   if (raw.fallbackToDirect === true && mode !== "proxy") fail(`listeners[${index}].fallbackToDirect requires proxy mode`);
   if (upstreamIndex !== undefined && (!Number.isInteger(upstreamIndex) || (upstreamIndex as number) < 0 || (upstreamIndex as number) > 63)) fail(`listeners[${index}].upstreamIndex is invalid`);
   const torControl = parseTorControl(raw.torControl, index, mode);
-  const tailscaleExitGuard = parseTailscaleExitGuard(raw.tailscaleExitGuard, index, mode);
+  const tailscaleExitGuard = parseTailscaleExitGuard(raw.tailscaleExitGuard, index, mode, raw.fallbackToDirect === true);
   return {
     id,
     port,

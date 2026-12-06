@@ -190,7 +190,7 @@ function upstreamCredentials(endpoint: EgressProxyEndpoint): string | undefined 
   return `Basic ${Buffer.from(value, "utf8").toString("base64")}`;
 }
 
-function connectSocket(host: string, port: number, tls = false): Promise<Socket> {
+export function connectSocket(host: string, port: number, tls = false): Promise<Socket> {
   return new Promise((resolve, reject) => {
     const options = { host, port, ...(tls ? { servername: host } : {}) } as ConnectionOptions;
     const socket = tls ? connectTls(options) : connectNet({ host, port });
@@ -204,6 +204,20 @@ function connectSocket(host: string, port: number, tls = false): Promise<Socket>
     socket.once(tls ? "secureConnect" : "connect", ready);
     socket.once("error", failed);
   });
+}
+
+/**
+ * Bound an upstream proxy handshake: an upstream that accepts TCP and then never answers (a stale
+ * Tailscale SOCKS path does) is destroyed instead of holding the socket open. Returns the disarm.
+ */
+function handshakeDeadline(socket: Socket): () => void {
+  const expire = () => socket.destroy();
+  socket.setTimeout(CONNECT_TIMEOUT_MS);
+  socket.once("timeout", expire);
+  return () => {
+    socket.setTimeout(0);
+    socket.removeListener("timeout", expire);
+  };
 }
 
 async function connectDirect(target: Target, listener: EgressListenerConfig): Promise<Socket> {
@@ -221,6 +235,7 @@ async function readProxyResponse(socket: Socket): Promise<{ status: number; rest
 
 async function connectHttpProxy(endpoint: EgressProxyEndpoint, target: Target): Promise<{ socket: Socket; rest: Buffer }> {
   const socket = await connectSocket(endpoint.host, endpoint.port, endpoint.protocol === "https");
+  const disarm = handshakeDeadline(socket);
   const authorization = upstreamCredentials(endpoint);
   socket.write([
     `CONNECT ${target.host.includes(":") ? `[${target.host}]` : target.host}:${target.port} HTTP/1.1`,
@@ -231,6 +246,7 @@ async function connectHttpProxy(endpoint: EgressProxyEndpoint, target: Target): 
     "",
   ].join("\r\n"));
   const response = await readProxyResponse(socket);
+  disarm();
   if (response.status < 200 || response.status >= 300) {
     socket.destroy();
     throw failure("egress upstream proxy rejected CONNECT", 502);
@@ -306,6 +322,7 @@ async function connectSocks5(
   onSocks5Connect?: ProxyListenerOptions["onSocks5Connect"],
 ): Promise<Socket> {
   const socket = await connectSocket(endpoint.host, endpoint.port);
+  const disarm = handshakeDeadline(socket);
   let releaseHook: (() => void) | undefined;
   try {
     if (onSocks5Connect) {
@@ -335,6 +352,7 @@ async function connectSocks5(
     const addressLength = head[3] === 1 ? 4 : head[3] === 3 ? (await readExact(socket, 1))[0]! : head[3] === 4 ? 16 : 0;
     if (!addressLength) { socket.destroy(); throw failure("SOCKS5 upstream response is invalid", 502); }
     await readExact(socket, addressLength + 2);
+    disarm();
     return socket;
   } catch (error) {
     releaseHook?.();
@@ -346,6 +364,7 @@ async function connectSocks5(
 async function connectSocks4(endpoint: EgressProxyEndpoint, target: Target, allowPrivateTargets: boolean): Promise<Socket> {
   if (endpoint.password) throw failure("SOCKS4 upstream does not support a password credential", 502);
   const socket = await connectSocket(endpoint.host, endpoint.port);
+  const disarm = handshakeDeadline(socket);
   const port = Buffer.allocUnsafe(2);
   port.writeUInt16BE(target.port);
   const user = Buffer.from(endpoint.username ?? "", "utf8");
@@ -355,6 +374,7 @@ async function connectSocks4(endpoint: EgressProxyEndpoint, target: Target, allo
   if (!isIpv4(address)) { socket.destroy(); throw failure("SOCKS4 target did not resolve to IPv4", 502); }
   socket.write(Buffer.concat([Buffer.from([4, 1]), port, Buffer.from(address.split(".").map(Number)), user, Buffer.from([0])]));
   const response = await readExact(socket, 8);
+  disarm();
   if (response[1] !== 90) { socket.destroy(); throw failure("SOCKS4 upstream rejected CONNECT", 502); }
   return socket;
 }
@@ -408,6 +428,11 @@ async function connectViaListener(
   }
   if (listener.fallbackToDirect) return { socket: await connectDirect(target, listener) };
   throw lastError instanceof Error ? lastError : failure("egress proxy strategy failed", 502);
+}
+
+/** Open a stream to host:port through the listener's upstream strategy, without its beforeConnect hook. */
+export function dialViaListener(listener: EgressListenerConfig, endpoints: readonly EgressProxyEndpoint[], host: string, port: number): Promise<{ socket: Socket; rest?: Buffer }> {
+  return connectViaListener(listener, endpoints, { host, port }, undefined);
 }
 
 function cleanHeaders(headers: readonly string[], extra: readonly string[] = []): string[] {

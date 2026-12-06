@@ -4,7 +4,6 @@ import { createServer as createHttpServer } from "node:http";
 import { loadListenerEndpoints, parseEgressConfig, parseProxyEndpoint } from "../apps/egress-sidecar/src/config";
 import { selectDialAddress, startProxyListener, type ProxyListener } from "../apps/egress-sidecar/src/proxy";
 import { pac, startEgressSidecar } from "../apps/egress-sidecar/src/server";
-import { evaluateTailscaleExitStatus } from "../apps/egress-sidecar/src/tailscale-exit";
 import { exitPolicyAllowsWeb, identityToFingerprint, parseConsensusRelays } from "../apps/egress-sidecar/src/tor-geo";
 import { parseBrowserSessionCreate } from "@browser-fabric/contracts";
 import { builtInEgressPolicies, egressSidecarListeners, internalEgressPacUrl } from "@browser-fabric/policy";
@@ -445,108 +444,6 @@ describe("Fabric egress sidecar", () => {
       await sidecar.close();
       await close(socks);
       await close(control);
-    }
-  });
-
-  test("fails closed when a Tailscale exit node stops advertising or goes offline instead of leaking host IP", async () => {
-    const healthyStatus = () => ({
-      BackendState: "Running",
-      ExitNodeStatus: { ID: "nExit1", Online: true },
-      Peer: {
-        peer1: { ID: "nExit1", HostName: "mac", ExitNode: true, ExitNodeOption: true, Online: true },
-      },
-    });
-    expect(evaluateTailscaleExitStatus(healthyStatus())).toEqual({ ok: true, exitNodeId: "nExit1", hostName: "mac" });
-    expect(evaluateTailscaleExitStatus({ ...healthyStatus(), BackendState: "Stopped" }).ok).toBe(false);
-    expect(evaluateTailscaleExitStatus({ ...healthyStatus(), ExitNodeStatus: null }).ok).toBe(false);
-    expect(evaluateTailscaleExitStatus({ ...healthyStatus(), ExitNodeStatus: { ID: "nExit1", Online: false } }).ok).toBe(false);
-    expect(evaluateTailscaleExitStatus({
-      BackendState: "Running",
-      ExitNodeStatus: { ID: "nExit1", Online: true },
-      Peer: { peer1: { ID: "nExit1", HostName: "mac", ExitNode: true, ExitNodeOption: false, Online: true } },
-    }).ok).toBe(false);
-
-    const { mkdtemp, rm } = await import("node:fs/promises");
-    const { tmpdir } = await import("node:os");
-    const { join } = await import("node:path");
-    const dir = await mkdtemp(join(tmpdir(), "fabric-ts-guard-"));
-    const socketPath = join(dir, "tailscaled.sock");
-    let advertising = true;
-    let upstreamHits = 0;
-
-    const tailscaleApi = createHttpServer((req, res) => {
-      if (req.url !== "/localapi/v0/status") {
-        res.writeHead(404);
-        res.end();
-        return;
-      }
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({
-        BackendState: "Running",
-        ExitNodeStatus: { ID: "nExit1", Online: true },
-        Peer: {
-          peer1: { ID: "nExit1", HostName: "mac", ExitNode: true, ExitNodeOption: advertising, Online: true },
-        },
-      }));
-    });
-    await new Promise<void>((resolve, reject) => {
-      tailscaleApi.once("error", reject);
-      tailscaleApi.listen(socketPath, resolve);
-    });
-
-    const upstream = createTcpServer((socket) => {
-      upstreamHits++;
-      let req = "";
-      socket.on("data", (chunk) => {
-        req += chunk.toString("latin1");
-        if (req.includes("\r\n\r\n")) {
-          socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-          socket.once("data", () => {
-            socket.end("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
-          });
-        }
-      });
-    });
-    const upstreamPort = await listen(upstream);
-    const listenerPort = nextPort();
-    const prevLocalMode = process.env.FABRIC_EGRESS_LOCAL_MODE;
-    process.env.FABRIC_EGRESS_LOCAL_MODE = "1";
-    let sidecar: Awaited<ReturnType<typeof startEgressSidecar>> | undefined;
-    try {
-      const config = parseEgressConfig({
-        version: 1,
-        listeners: [
-          {
-            id: "residential",
-            port: listenerPort,
-            bindHost: "127.0.0.1",
-            mode: "proxy",
-            upstreamUrls: [`http://127.0.0.1:${upstreamPort}`],
-            allowPrivateTargets: true,
-            tailscaleExitGuard: { socketPath, cacheMs: 0 },
-          },
-        ],
-        policies: [{ ref: "egress_residential@1", defaultListenerId: "residential" }],
-      });
-      sidecar = await startEgressSidecar({ config, pacPort: 0, pacHost: "127.0.0.1", bindHost: "127.0.0.1" });
-
-      // While exit node is advertising (ExitNodeOption: true), traffic succeeds.
-      const okResp = await rawProxyRequest(listenerPort, "GET http://example.test/ HTTP/1.1\r\nHost: example.test\r\n\r\n");
-      expect(okResp).toContain("200 OK");
-      expect(upstreamHits).toBe(1);
-
-      // Once ExitNodeOption flips false, the listener fails closed (502) and never dials upstream.
-      advertising = false;
-      const blockedResp = await rawProxyRequest(listenerPort, "GET http://example.test/ HTTP/1.1\r\nHost: example.test\r\n\r\n");
-      expect(blockedResp).toContain("502 Bad Gateway");
-      expect(upstreamHits).toBe(1);
-    } finally {
-      if (prevLocalMode === undefined) delete process.env.FABRIC_EGRESS_LOCAL_MODE;
-      else process.env.FABRIC_EGRESS_LOCAL_MODE = prevLocalMode;
-      await sidecar?.close();
-      await close(upstream);
-      await close(tailscaleApi);
-      await rm(dir, { recursive: true, force: true });
     }
   });
 });

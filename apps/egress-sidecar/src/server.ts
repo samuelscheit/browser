@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { FabricError } from "@browser-fabric/contracts";
 import { loadEgressConfig, loadListenerEndpoints, type EgressListenerConfig, type EgressPacPolicy, type EgressProxyEndpoint, type EgressSidecarConfig, type PacRule } from "./config";
 import { startProxyListener, type ProxyListener } from "./proxy";
-import { TailscaleExitGuard } from "./tailscale-exit";
+import { createTailscaleExitMonitor, type ExitMonitorTiming, type TailscaleExitMonitor } from "./tailscale-exit";
 import { TorGeoController } from "./tor-geo";
 
 const PAC_PORT = Number(process.env.FABRIC_EGRESS_PAC_PORT ?? 8080);
@@ -77,6 +77,12 @@ export interface StartEgressSidecarOptions {
   pacPort?: number;
   pacHost?: string;
   bindHost?: "0.0.0.0" | "127.0.0.1";
+  /** Probe-loop timing of Tailscale exit guards; only the local test harness shortens it. */
+  exitMonitorTiming?: Partial<ExitMonitorTiming>;
+}
+
+function exitGuardState(monitor: TailscaleExitMonitor): { verdict: TailscaleExitMonitor["verdict"] | null; episode: TailscaleExitMonitor["episode"] | null } {
+  return { verdict: monitor.verdict ?? null, episode: monitor.episode ?? null };
 }
 
 function validatePacHost(value: string): string {
@@ -99,20 +105,26 @@ export async function startEgressSidecar(options: StartEgressSidecarOptions): Pr
   const listenerConfigs = new Map<string, EgressListenerConfig>(config.listeners.map((listener) => [listener.id, listener]));
   const listenerEndpoints = new Map<string, readonly EgressProxyEndpoint[]>();
   const torControllers = new Map<string, TorGeoController>();
+  const exitMonitors = new Map<string, TailscaleExitMonitor>();
   const listeners = await Promise.all(config.listeners.map(async (listener) => {
     const endpoints = await loadListenerEndpoints(listener);
     listenerEndpoints.set(listener.id, endpoints);
     if (listener.torControl) torControllers.set(listener.id, new TorGeoController(listener.torControl));
-    const exitGuard = listener.tailscaleExitGuard ? new TailscaleExitGuard(listener.tailscaleExitGuard) : undefined;
-    return startProxyListener(listener, endpoints, exitGuard ? { beforeConnect: () => exitGuard.assertReady() } : undefined);
+    if (!listener.tailscaleExitGuard) return startProxyListener(listener, endpoints);
+    const monitor = createTailscaleExitMonitor(listener, listener.tailscaleExitGuard, endpoints, options.exitMonitorTiming);
+    exitMonitors.set(listener.id, monitor);
+    return startProxyListener(listener, endpoints, { beforeConnect: () => monitor.assertReady() });
   }));
+  const closeExitMonitors = () => { for (const monitor of exitMonitors.values()) monitor.close(); };
   try {
     await Promise.all(listeners.map((listener) => listener.ready()));
   } catch (error) {
+    closeExitMonitors();
     await Promise.all(listeners.map((listener) => listener.close().catch(() => undefined)));
     await Promise.all([...torControllers.values()].map((controller) => controller.close().catch(() => undefined)));
     throw error;
   }
+  for (const monitor of exitMonitors.values()) monitor.start();
   const policyConfigs = new Map(config.policies.map((policy) => [policy.ref, policy]));
   const policies = new Map(config.policies.map((policy) => [policy.ref, pac(policy, listenerPorts, pacHost)]));
   const countryListeners = new Map<string, Promise<ProxyListener>>();
@@ -164,7 +176,15 @@ export async function startEgressSidecar(options: StartEgressSidecarOptions): Pr
       const url = new URL(request.url ?? "/", `http://${pacHost}:${configuredPort || 80}`);
       if (request.method === "GET" && url.pathname === "/healthz") {
         response.writeHead(200, { "content-type": contentType(url.pathname), "cache-control": "no-store" });
-        response.end(JSON.stringify({ status: "ok", listeners: listeners.map((listener) => listener.listener.id), policies: [...policies.keys()] }));
+        const exitGuards = Object.fromEntries([...exitMonitors].map(([id, monitor]) => [id, exitGuardState(monitor)]));
+        response.end(JSON.stringify({ status: "ok", listeners: listeners.map((listener) => listener.listener.id), policies: [...policies.keys()], exitGuards }));
+        return;
+      }
+      // The guarded exit's own container healthcheck: 200 only while the probe verdict passes.
+      const exitMonitor = request.method === "GET" && url.pathname.startsWith("/healthz/exit/") ? exitMonitors.get(url.pathname.slice("/healthz/exit/".length)) : undefined;
+      if (exitMonitor) {
+        response.writeHead(exitMonitor.verdict?.ok ? 200 : 503, { "content-type": contentType(url.pathname), "cache-control": "no-store" });
+        response.end(JSON.stringify(exitGuardState(exitMonitor)));
         return;
       }
       if (request.method === "GET" && url.pathname.startsWith("/pac/")) {
@@ -213,6 +233,7 @@ export async function startEgressSidecar(options: StartEgressSidecarOptions): Pr
   });
   const address = http.address();
   if (!address || typeof address === "string") {
+    closeExitMonitors();
     await Promise.all(listeners.map((listener) => listener.close().catch(() => undefined)));
     await Promise.all([...torControllers.values()].map((controller) => controller.close().catch(() => undefined)));
     await new Promise<void>((resolve) => http.close(() => resolve()));
@@ -225,6 +246,7 @@ export async function startEgressSidecar(options: StartEgressSidecarOptions): Pr
     pacBaseUrl: `http://${pacHost}:${pacPort}`,
     listeners,
     close: async () => {
+      closeExitMonitors();
       const dynamic = await Promise.all([...countryListeners.values()].map((entry) => entry.catch(() => undefined)));
       await Promise.all([
         ...listeners.map((listener) => listener.close().catch(() => undefined)),
