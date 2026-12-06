@@ -1,10 +1,12 @@
 #!/usr/bin/env bun
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { evaluate, goto, screenshot, tabs } from "./actions";
 import { choosePort, describeState, down, endpointUrl, liveState, liveStates, mcp, MCP_SERVERS, up } from "./commands";
 import { assertName, listStates, loadCredentials, normalizeApiUrl, normalizeUsername, readState, saveCredentials, type BrowserMode, type BrowserRequest, type DaemonState } from "./config";
 import { runDaemon } from "./daemon";
+import { runScript } from "./run-script";
 import { fetchIdentity } from "./remote-backend";
 import { taskCommand } from "@browser-fabric/task-agent";
 
@@ -34,6 +36,10 @@ without them, use the sole running browser for that mode, start the default if n
   fabric goto <url>          navigate the agent tab (a new one if none), wait for load, print url and title
   fabric shot [file.png]     screenshot (--full for the whole page)
   fabric eval <expression>   evaluate JavaScript in the page and print the JSON result
+  fabric run <script|-> [args...]
+                             run a Playwright script (TS or JS, file or stdin) on that tab: the body of
+                             an async function with page, context, browser and args in scope; its
+                             return value is printed; the tab stays open for the next action
   fabric tabs                list tabs, agent tabs marked * (use with --tab <index|id>)
 
 Tasks in natural language (an LLM agent drives the browser; fabric task --help):
@@ -44,6 +50,7 @@ Manage:
   fabric login --url <https://host> --username <principal>   (password on stdin)
   fabric whoami              principal, projects, profiles and recipes you can use
 
+Options may come before or after the command (fabric --name x eval 1 = fabric eval --name x 1).
 Options for up/mcp/actions:
   --remote  --name <name>  --port <port>  --profile <ref|dir>  --fresh  --project <id>
   --recipe <ref>  --egress <ref>  --ttl <4h|90m|seconds>  --idle <minutes>  --headless
@@ -88,6 +95,19 @@ function integer(raw: string | undefined, name: string, minimum: number, maximum
   const value = Number(raw);
   if (!Number.isInteger(value) || value < minimum || value > maximum) throw new Error(`--${name} must be an integer from ${minimum} to ${maximum}`);
   return value;
+}
+
+const VALUE_OPTIONS = new Set(Object.entries(options).filter(([, option]) => option.type === "string").map(([name]) => name));
+
+/** The command is the first argument that is neither an option nor an option's value, so options may precede it. */
+export function splitCommand(argv: readonly string[]): [command: string, rest: string[]] {
+  for (let index = 0; index < argv.length; index++) {
+    const arg = argv[index]!;
+    if (arg === "--") break;
+    if (!arg.startsWith("-")) return [arg, [...argv.slice(0, index), ...argv.slice(index + 1)]];
+    if (arg.startsWith("--") && !arg.includes("=") && VALUE_OPTIONS.has(arg.slice(2))) index++;
+  }
+  return ["help", [...argv]];
 }
 
 type Values = ReturnType<typeof parse>["values"];
@@ -262,8 +282,8 @@ async function readPassword(values: Values): Promise<string> {
 }
 
 export async function main(argv: string[]): Promise<void> {
-  const [command = "help", ...rest] = argv;
-  if (command === "__daemon") return runDaemon(JSON.parse(rest[0]!) as BrowserRequest, rest[1] === "warm");
+  if (argv[0] === "__daemon") return runDaemon(JSON.parse(argv[1]!) as BrowserRequest, argv[2] === "warm");
+  const [command, rest] = splitCommand(argv);
   // The task command has its own options; it only borrows the browser selection.
   if (command === "task") {
     await taskCommand(rest, { endpoint: async ({ remote, name, profile }) => endpointUrl(await actionPort({ remote, name, profile })) });
@@ -334,6 +354,15 @@ export async function main(argv: string[]): Promise<void> {
       const value = await evaluate(await actionPort(values), expression, { ...(values.tab ? { tab: values.tab } : {}) });
       console.log(typeof value === "string" && !values.json ? value : JSON.stringify(value, null, 2));
       return;
+    }
+    case "run": {
+      const [file, ...args] = positionals;
+      if (!file) throw new Error("usage: fabric run <script.ts|-> [args...]");
+      const source = file === "-" ? await Bun.stdin.text() : readFileSync(file, "utf8");
+      const value = await runScript(await actionPort(values), source, { ...(values.tab ? { tab: values.tab } : {}), args: [...args, ...passthrough] });
+      if (value !== undefined) console.log(typeof value === "string" && !values.json ? value : JSON.stringify(value, null, 2));
+      // Exiting detaches Playwright without `Browser.close`, which would close the agent tab (see runScript).
+      process.exit(0);
     }
     case "tabs": {
       const pages = await tabs(await actionPort(values));

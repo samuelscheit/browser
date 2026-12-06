@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,10 +11,11 @@ const CLI = new URL("../apps/cli/src/cli.ts", import.meta.url).pathname;
 
 let home: string;
 let port: number;
-const fabric = (...args: string[]) => {
-  const result = Bun.spawnSync([process.execPath, CLI, ...args], { env: { ...process.env, FABRIC_HOME: home, FABRIC_CHROME: chrome } });
+const fabricWithStdin = (stdin: string | undefined, ...args: string[]) => {
+  const result = Bun.spawnSync([process.execPath, CLI, ...args], { env: { ...process.env, FABRIC_HOME: home, FABRIC_CHROME: chrome }, ...(stdin === undefined ? {} : { stdin: Buffer.from(stdin) }) });
   return { code: result.exitCode, stdout: result.stdout.toString().trim(), stderr: result.stderr.toString().trim() };
 };
+const fabric = (...args: string[]) => fabricWithStdin(undefined, ...args);
 const ok = (...args: string[]) => {
   const result = fabric(...args);
   if (result.code !== 0) throw new Error(`fabric ${args.join(" ")} failed: ${result.stderr}`);
@@ -76,6 +77,25 @@ run("fabric CLI with a local headless Chrome", () => {
     expect(ok("eval", "--tab", "1", "document.title")).toBe("Fabric test");
     expect(ok("eval", "document.title")).toBe("Fabric test");
     expect(fabric("eval", "--tab", "9", "1").stderr).toContain("no tab 9");
+  });
+
+  test("run executes a Playwright script on the current tab, which stays open for later actions", () => {
+    const before = JSON.parse(ok("tabs", "--json")) as unknown[];
+    const script = join(home, "script.ts");
+    writeFileSync(script, `const heading: string = await page.locator("h1").innerText();\nreturn { heading, title: await page.title(), args };`);
+    expect(JSON.parse(ok("run", script, "a", "--", "--b"))).toEqual({ heading: "Hello", title: "Fabric test", args: ["a", "--b"] });
+    // stdin script, options before the command, a string result printed raw
+    const piped = fabricWithStdin(`await page.evaluate(() => { document.title = "Ran"; });\nreturn page.title();`, "--tab", "0", "run", "-");
+    expect(piped).toEqual({ code: 0, stdout: "Ran", stderr: "" });
+    expect(ok("eval", "document.title")).toBe("Ran");
+    expect(fabricWithStdin("", "run", "-", "--json")).toEqual({ code: 0, stdout: "", stderr: "" });
+    expect((JSON.parse(ok("tabs", "--json")) as unknown[]).length).toBe(before.length);
+    const thrown = fabricWithStdin("throw new Error('script boom')", "run", "-");
+    expect(thrown.code).toBe(1);
+    expect(thrown.stderr).toContain("script boom");
+    expect(fabricWithStdin("return {", "run", "-").code).toBe(1);
+    expect(fabric("run").stderr).toContain("usage: fabric run");
+    expect(ok("eval", "document.title")).toBe("Ran");
   });
 
   test("a login cookie set just before `down` survives in the persistent profile", async () => {

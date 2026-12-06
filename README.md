@@ -72,8 +72,21 @@ const browser = await puppeteer.connect({ browserURL: "http://127.0.0.1:9222" })
 ```sh
 fabric goto example.com        # quick actions use an agent tab, never the tab you work in
 fabric shot page.png --full
+fabric eval 'document.title'
 fabric view                    # live view: watch, click, type, take over
 fabric down                    # detaches; never quits Chrome or closes your tabs
+```
+
+For more than one expression, `fabric run` runs a Playwright script on that same agent tab, with
+no install or connection code: the script (TypeScript or JavaScript, a file or `-` for stdin) is
+the body of an async function with `page`, `context`, `browser` and `args` in scope, its return
+value is printed, and the tab stays open for the next action:
+
+```sh
+fabric run - <<'EOF'
+await page.getByRole("button", { name: "Save" }).click();
+return page.locator(".status").innerText();
+EOF
 ```
 
 Prefer an isolated browser? `fabric up --profile research` starts a separate Chrome with its own
