@@ -374,8 +374,10 @@ services:
     mem_limit: 256m
     pids_limit: 128
 
-  # The only Fabric service on a non-internal network besides the edge. Browser containers reach
-  # the internet only through its PAC/proxy listeners.
+  # Browser containers reach the internet only through its PAC/proxy listeners on fabric-egress.
+  # Its upstream exits (Tor, a residential exit) sit on fabric-exits, which only it shares with
+  # them, so a browser cannot dial an exit past the sidecar's policy and guards
+  # (tests/compose-egress-isolation.test.ts).
   fabric-egress-sidecar:
     <<: *hardened
     image: browser-fabric-egress:local
@@ -383,7 +385,7 @@ services:
       context: ../..
       dockerfile: deploy/compose/egress-sidecar.Dockerfile
     user: '10001:10001'
-    networks: [fabric-egress, fabric-egress-external]
+    networks: [fabric-egress, fabric-exits, fabric-egress-external]
     secrets: [egress_proxy_upstreams]
     environment:
       NODE_ENV: production
@@ -410,7 +412,8 @@ services:
     build:
       context: ../..
       dockerfile: deploy/compose/tor.Dockerfile
-    networks: [fabric-egress, fabric-egress-external]
+    # SOCKS and ControlPort for the sidecar only; never on fabric-egress, where browsers are.
+    networks: [fabric-exits, fabric-egress-external]
     volumes:
       - fabric_tor_control:/run/tor-control
     # The image runs Tor as fabric-tor (10001:10001). A 1777 tmpfs lets Tor recreate its private
@@ -514,6 +517,11 @@ networks:
     internal: true
   fabric-egress:
     name: ${FABRIC_DOCKER_NETWORK_EGRESS:-browser-fabric-egress}
+    driver: bridge
+    internal: true
+  # The egress sidecar and its upstream exits, nothing else.
+  fabric-exits:
+    name: ${FABRIC_DOCKER_NETWORK_EXITS:-browser-fabric-exits}
     driver: bridge
     internal: true
   fabric-egress-external:

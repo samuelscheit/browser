@@ -1,4 +1,5 @@
-# Fabric-owned Tor client. It is reachable only on the egress network and has no published port.
+# Fabric-owned Tor client. Only the egress sidecar reaches it (the fabric-exits network); it has no
+# published port.
 SocksPort 0.0.0.0:9050
 ControlPort 0.0.0.0:9051
 CookieAuthentication 1

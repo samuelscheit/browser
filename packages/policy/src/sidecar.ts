@@ -16,6 +16,14 @@ export const egressSidecarListeners = {
 } as const;
 
 /**
+ * The Compose networks every managed browser joins, and the only ones it may join: the worker
+ * network (CDP to the gateway) and the egress network, where it reaches the egress sidecar and
+ * nothing behind it. The sidecar's upstream exits (Tor, the residential exit) sit on a network of
+ * their own (scripts/compose-egress-isolation.ts keeps them off these two).
+ */
+export const browserContainerNetworks = ["fabric-workers", "fabric-egress"] as const;
+
+/**
  * Return the per-policy PAC URL that Chromium is allowed to use. Managed workers use the private
  * Compose DNS name; federated local workers must use a loopback sidecar so a host browser cannot
  * fail open to the host's default route.

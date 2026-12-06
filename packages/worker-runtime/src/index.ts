@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { captchaGuardianSpecFromEnvironment, type CaptchaGuardianSpec } from "./captcha-guardian";
 import type { BrowserRecipe, ChallengeHandler, EgressPolicy, Worker, WorkerAssignment } from "@browser-fabric/contracts";
 import { FabricError } from "@browser-fabric/contracts";
-import { internalEgressPacUrl } from "@browser-fabric/policy";
+import { browserContainerNetworks, internalEgressPacUrl } from "@browser-fabric/policy";
 import { FABRIC_BROWSER_EXECUTABLE } from "./browser-executable";
 
 export interface ContainerSecurity {
@@ -61,7 +61,7 @@ function runtimeNetworks(policy: EgressPolicy): string[] {
   // the internal egress overlay, including `direct-egress`: direct traffic is still forwarded by
   // the policy sidecar and therefore cannot escape through a second Docker network.
   void policy;
-  return ["fabric-workers", "fabric-egress"];
+  return [...browserContainerNetworks];
 }
 
 /**

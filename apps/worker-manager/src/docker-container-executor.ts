@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { isIP } from "node:net";
 import { FabricError, type ChallengeHandler } from "@browser-fabric/contracts";
-import { assertFailClosedPac } from "@browser-fabric/policy";
+import { assertFailClosedPac, browserContainerNetworks } from "@browser-fabric/policy";
 import {
   assertCaptchaGuardianSpec,
   closeBrowserGracefully,
@@ -156,7 +156,7 @@ function assertSpec(spec: BrowserProcessSpec, allowedEnvironmentKeys: ReadonlySe
   if (!safeWorkerId.test(spec.container.workerId)) throw new FabricError("validation_failed", "browser worker identity is invalid", 400);
   if (spec.container.leaseId && !safeAssignmentId.test(spec.container.leaseId)) throw new FabricError("validation_failed", "browser lease identity is invalid", 400);
   if (spec.container.jobId && !safeAssignmentId.test(spec.container.jobId)) throw new FabricError("validation_failed", "browser job identity is invalid", 400);
-  if (!spec.container.networks.includes("fabric-workers") || spec.container.networks.some((network) => network !== "fabric-workers" && network !== "fabric-egress")) {
+  if (!spec.container.networks.includes("fabric-workers") || spec.container.networks.some((network) => !(browserContainerNetworks as readonly string[]).includes(network))) {
     throw new FabricError("validation_failed", "browser container may join only Fabric worker and egress networks", 400);
   }
   if (spec.container.cdpBind.host !== "private-overlay" || spec.container.cdpBind.port < 1024 || spec.container.cdpBind.port > 65_535) {

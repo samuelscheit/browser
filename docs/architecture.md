@@ -22,7 +22,10 @@
 
 The services, their networks and secrets are defined in [`deploy/compose/compose.yml`](../deploy/compose/compose.yml).
 Every origin speaks mTLS to the edge; workers authenticate to the manager with per-worker client
-certificates plus an enrollment token. Browser containers never reach the control network.
+certificates plus an enrollment token. Browser containers never reach the control network, and
+they reach nothing on the egress network but the sidecar: its upstream exits (Tor, a residential
+exit) are on `fabric-exits`, a network only the sidecar shares with them
+(`tests/compose-egress-isolation.test.ts`).
 
 ## One browser runtime
 
