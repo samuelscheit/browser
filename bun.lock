@@ -152,7 +152,7 @@
       "dependencies": {
         "@browser-fabric/contracts": "workspace:*",
         "@browser-fabric/policy": "workspace:*",
-        "llm-captcha-solver": "github:samuelscheit/llm-captcha-solver#aad7c6e1f634f08b0270f9191ed404894880c333",
+        "llm-captcha-solver": "github:samuelscheit/llm-captcha-solver#f47dbab20ddce5142f0f46e67be501053bff45ed",
       },
     },
   },
@@ -248,7 +248,7 @@
 
     "json-schema": ["json-schema@0.4.0", "", {}, "sha512-es94M3nTIfsEPisRafak+HDLfHXnKBhV3vU5eqPcS3flIWqcxJWgXHXiey3YrpaNsanY5ei1VoYEbOzijuq9BA=="],
 
-    "llm-captcha-solver": ["llm-captcha-solver@github:samuelscheit/llm-captcha-solver#aad7c6e", { "dependencies": { "@ai-sdk/anthropic": "4.0.107", "@ai-sdk/google": "4.0.123", "@ai-sdk/openai": "4.0.122", "@ai-sdk/openai-compatible": "3.0.94", "ai": "7.0.178", "zod": "4.6.7" }, "hasInstallScript": true }, "samuelscheit-llm-captcha-solver-aad7c6e", "sha512-x08g5SsF01CrRz4Y+gPJNcR48KawW3toPkGKT1EiUoZbZEf5DlGqSAVnNN+6E9RJBE0xVeSwG8x506tKQULUYg=="],
+    "llm-captcha-solver": ["llm-captcha-solver@github:samuelscheit/llm-captcha-solver#f47dbab", { "dependencies": { "@ai-sdk/anthropic": "4.0.107", "@ai-sdk/google": "4.0.123", "@ai-sdk/openai": "4.0.122", "@ai-sdk/openai-compatible": "3.0.94", "ai": "7.0.178", "zod": "4.6.7" }, "hasInstallScript": true }, "samuelscheit-llm-captcha-solver-f47dbab", "sha512-Hr+sRjO366gTqk7paToosrehS2jW7B15ccygc4xYMZic4IDE9Paz5aFv9sy1iYvhNjCMh5NVR3Jb78Cdom5LjA=="],
 
     "mitt": ["mitt@3.0.1", "", {}, "sha512-vKivATfr97l2/QBCYAkXYDbrIWPM2IIKEl7YPhjCvKlG3kE2gm+uBo6nEXK3M5/Ffh/FLpKExzOQ3JJoJGFKBw=="],
 
