@@ -117,15 +117,16 @@ describe("artifacts and worker isolation", () => {
     expect(spec.command).toContain("--disable-setuid-sandbox");
     expect(spec.command).not.toContain("--no-sandbox");
     expect(spec.cdpBind).toEqual({ host: "private-overlay", port: 9223 });
-    // Chrome 157+ would otherwise block plain-http pages (net::ERR_BLOCKED_BY_CLIENT): exactly one switch carries it.
-    expect(spec.command.filter((arg) => arg.startsWith("--disable-features="))).toEqual(["--disable-features=HttpsFirstBalancedModeAutoEnable"]);
+    // Chrome 157+ would otherwise block plain-http pages (net::ERR_BLOCKED_BY_CLIENT) and on macOS
+    // APFS-clone Google Chrome.app on startup: exactly one switch carries both.
+    expect(spec.command.filter((arg) => arg.startsWith("--disable-features="))).toEqual(["--disable-features=HttpsFirstBalancedModeAutoEnable,MacAppCodeSignClone"]);
   });
 
   test("a recipe's own --disable-features is merged into Fabric's, never a second switch Chrome would ignore", () => {
-    expect(withFabricDisabledFeatures(["--disable-dev-shm-usage"])).toEqual(["--disable-dev-shm-usage", "--disable-features=HttpsFirstBalancedModeAutoEnable"]);
+    expect(withFabricDisabledFeatures(["--disable-dev-shm-usage"])).toEqual(["--disable-dev-shm-usage", "--disable-features=HttpsFirstBalancedModeAutoEnable,MacAppCodeSignClone"]);
     expect(withFabricDisabledFeatures(["--disable-features=Translate, AutofillServerCommunication", "--lang=de", "--disable-features=Translate"]))
-      .toEqual(["--lang=de", "--disable-features=HttpsFirstBalancedModeAutoEnable,Translate,AutofillServerCommunication"]);
-    expect(withFabricDisabledFeatures(["--disable-features=HttpsFirstBalancedModeAutoEnable"])).toEqual(["--disable-features=HttpsFirstBalancedModeAutoEnable"]);
+      .toEqual(["--lang=de", "--disable-features=HttpsFirstBalancedModeAutoEnable,MacAppCodeSignClone,Translate,AutofillServerCommunication"]);
+    expect(withFabricDisabledFeatures(["--disable-features=HttpsFirstBalancedModeAutoEnable"])).toEqual(["--disable-features=HttpsFirstBalancedModeAutoEnable,MacAppCodeSignClone"]);
   });
 
 });

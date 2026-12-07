@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { CdpConnection, closeBrowserGracefully } from "@browser-fabric/worker-runtime";
+import { CdpConnection, closeBrowserGracefully, withFabricDisabledFeatures } from "@browser-fabric/worker-runtime";
 import type { BrowserBackend } from "./backend";
 import { localProfileDirectory, type BrowserRequest } from "./config";
 import { readDevToolsActivePort } from "./devtools-active-port";
@@ -32,9 +32,9 @@ export function chromeArguments(profileDirectory: string, headless: boolean): st
     "--remote-debugging-address=127.0.0.1",
     "--no-first-run",
     "--no-default-browser-check",
-    // HttpsFirstBalancedModeAutoEnable: Chrome 157+ otherwise blocks plain-http pages without HTTPS
-    // (net::ERR_BLOCKED_BY_CLIENT), as in managed browsers (worker-runtime FABRIC_DISABLED_FEATURES).
-    "--disable-features=ChromeWhatsNewUI,HttpsFirstBalancedModeAutoEnable",
+    // Merge CLI-only disabled features with Fabric's shared set (HttpsFirstBalancedModeAutoEnable,
+    // MacAppCodeSignClone) into one switch — Chrome ignores earlier duplicate --disable-features flags.
+    ...withFabricDisabledFeatures(["--disable-features=ChromeWhatsNewUI"]),
     ...(headless ? ["--headless=new", "--window-size=1280,800"] : []),
     "about:blank",
   ];

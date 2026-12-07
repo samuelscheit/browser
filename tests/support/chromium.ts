@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { withFabricDisabledFeatures } from "@browser-fabric/worker-runtime";
 import { CHROME_CANDIDATES } from "../../apps/cli/src/launched-chrome-backend";
 import { readDevToolsActivePort } from "../../apps/cli/src/devtools-active-port";
 
@@ -56,21 +57,23 @@ const STARTUP_TIMEOUT_MS = 20_000;
 export async function launchChromium(executable = requireChromium(), options: LaunchChromiumOptions = {}): Promise<TestChromium> {
   const profile = mkdtempSync(join(tmpdir(), "fabric-test-chromium-"));
   const child = spawn(executable, [
-    "--headless=new",
-    `--user-data-dir=${profile}`,
-    "--remote-debugging-port=0",
-    "--remote-debugging-address=127.0.0.1",
-    "--site-per-process",
-    `--host-resolver-rules=${options.hostResolverRules ?? "MAP *.test 127.0.0.1"}`,
-    "--no-first-run",
-    "--no-default-browser-check",
-    "--disable-background-networking",
-    "--disable-component-update",
-    "--disable-sync",
-    "--password-store=basic",
-    "--use-mock-keychain",
-    "--window-size=1280,900",
-    ...options.args ?? [],
+    ...withFabricDisabledFeatures([
+      "--headless=new",
+      `--user-data-dir=${profile}`,
+      "--remote-debugging-port=0",
+      "--remote-debugging-address=127.0.0.1",
+      "--site-per-process",
+      `--host-resolver-rules=${options.hostResolverRules ?? "MAP *.test 127.0.0.1"}`,
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--disable-background-networking",
+      "--disable-component-update",
+      "--disable-sync",
+      "--password-store=basic",
+      "--use-mock-keychain",
+      "--window-size=1280,900",
+      ...options.args ?? [],
+    ]),
     "about:blank",
   ], { stdio: ["ignore", "ignore", "pipe"] });
   // Keep draining stderr for the browser's whole life (a full pipe would stall it); remember the tail.

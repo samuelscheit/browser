@@ -317,6 +317,9 @@ describe("local Chrome", () => {
     expect(headful).toContain("--remote-debugging-port=0");
     expect(headful).toContain("--remote-debugging-address=127.0.0.1");
     expect(headful.some((argument) => argument.startsWith("--headless"))).toBe(false);
+    expect(headful.filter((argument) => argument.startsWith("--disable-features="))).toEqual([
+      "--disable-features=HttpsFirstBalancedModeAutoEnable,MacAppCodeSignClone,ChromeWhatsNewUI",
+    ]);
     expect(chromeArguments("/p", true)).toContain("--headless=new");
   });
 });

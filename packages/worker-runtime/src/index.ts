@@ -65,15 +65,18 @@ function runtimeNetworks(policy: EgressPolicy): string[] {
 }
 
 /**
- * Chrome features every managed browser runs without. Chrome 157+ turns on
- * HTTPS-First "balanced mode" by itself (`HttpsFirstBalancedModeAutoEnable`):
- * a plain-http navigation to a site without working HTTPS then fails with
- * net::ERR_BLOCKED_BY_CLIENT behind an interstitial no automation sees, on
- * every egress (phishing.support case 382167075931557981,
- * http://bitboo.clock.gert.li/…). Fabric's consumers load what they are asked
- * to load; http pages are part of that.
+ * Chrome features every managed or Fabric-launched browser runs without:
+ * - `HttpsFirstBalancedModeAutoEnable`: Chrome 157+ turns on HTTPS-First "balanced mode" by
+ *   itself, failing plain-http navigations to sites without working HTTPS with
+ *   net::ERR_BLOCKED_BY_CLIENT behind an interstitial no automation sees, on every egress
+ *   (phishing.support case 382167075931557981, http://bitboo.clock.gert.li/…). Fabric's consumers
+ *   load what they are asked to load; http pages are part of that.
+ * - `MacAppCodeSignClone`: on macOS, Chrome's `CodeSignCloneManager` APFS-clones
+ *   `/Applications/Google Chrome.app` into `/private/var/folders/.../X/com.google.Chrome.code_sign_clone/`
+ *   on startup and leaves orphaned clones behind whenever a process exits via signal or crash.
+ *   Harmless no-op on Linux.
  */
-export const FABRIC_DISABLED_FEATURES = ["HttpsFirstBalancedModeAutoEnable"] as const;
+export const FABRIC_DISABLED_FEATURES = ["HttpsFirstBalancedModeAutoEnable", "MacAppCodeSignClone"] as const;
 
 /**
  * The recipe's flags with its own `--disable-features` merged into Fabric's:
