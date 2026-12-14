@@ -3,7 +3,7 @@
  * browser that runs llm-captcha's solver on every page (see captcha-guardian.ts).
  */
 
-import type { EngineOptions, solve } from "llm-captcha-solver";
+import type { EngineOptions, SolveResult, solve } from "llm-captcha-solver";
 import type { TokenCaptchaSolver } from "./captcha-solvers/types";
 import type { CdpFetcher, CdpTransportFactory } from "./cdp-connection";
 
@@ -32,6 +32,13 @@ export type CaptchaSolve = typeof solve;
 
 export type CaptchaGuardianLogger = (event: string, details?: Record<string, unknown>) => void;
 
+/**
+ * Takes a failed solve session as evidence (its rounds and the challenge frame), e.g. to file it as an
+ * llm-captcha failure report. `pageOrigin` is the page's origin only. Called without waiting; it must
+ * not throw.
+ */
+export type CaptchaFailureReporter = (failure: { result: SolveResult; pageOrigin: string }) => void;
+
 export interface CaptchaGuardianOptions extends Partial<Omit<CaptchaGuardianSpec, "enabled">> {
   /** Browser websocket endpoint, or an HTTP(S) /json/version endpoint. */
   endpoint: string;
@@ -51,6 +58,8 @@ export interface CaptchaGuardianOptions extends Partial<Omit<CaptchaGuardianSpec
   recaptchaGraceMs?: number;
   /** Test hook; production uses llm-captcha's `solve`. */
   solve?: CaptchaSolve;
+  /** Receives every failed session that says something about the solver (llm-captcha's `isReportable`). */
+  reportFailure?: CaptchaFailureReporter;
 }
 
 export interface CaptchaGuardianSnapshot {

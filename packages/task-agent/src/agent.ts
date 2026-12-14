@@ -3,7 +3,7 @@ import { ACTIONS, type ActionContext } from "./actions";
 import { TaskBrowser } from "./browser";
 import { createModel } from "./llm";
 import type { ChatModel, ContentPart, TokenUsage, ToolCall, ToolResult } from "./llm/types";
-import { observe, pageText, type CaptchaStatus, type Observation } from "./observation";
+import { captchaStatus, observe, pageText, type CaptchaStatus, type Observation } from "./observation";
 import { buildMessages, SYSTEM_PROMPT, taskIntro, taskTools, TERMINAL_TOOLS, type HistoryStep } from "./prompt";
 import { Secrets, UploadPolicy, validateSchema, type JsonSchema } from "./safety";
 
@@ -83,6 +83,12 @@ export interface RunTaskOptions {
   maxSteps?: number;
   /** Wall-clock limit for the whole task (default 10 minutes). */
   timeoutMs?: number;
+  /**
+   * How long a CAPTCHA may read `solving` before the agent may give up on it (fail, needs_input)
+   * anyway (default 10 minutes, the guardian's longest solve timeout). Until then the guardian's
+   * own verdict decides: it publishes `failed` when it gives up.
+   */
+  captchaPatienceMs?: number;
   /** A model, or `provider/model` resolved from the environment. */
   model: ChatModel | string;
   signal?: AbortSignal;
@@ -171,6 +177,9 @@ export async function runTask(options: RunTaskOptions): Promise<TaskResult> {
   const window = options.historyWindow ?? 3;
   const observationOptions = { maxChars: options.observationChars ?? 12_000, screenshot: options.screenshots ?? false };
   const maxActions = options.maxActionsPerStep ?? 6;
+  const captchaPatienceMs = options.captchaPatienceMs ?? 600_000;
+  /** Since when the active page's CAPTCHA has read `solving`, in observations and at give-up attempts. */
+  let solvingSince: number | undefined;
   const clock = pausableTimeout(options.timeoutMs ?? 600_000);
   const timeout = clock.signal;
   const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
@@ -271,6 +280,7 @@ export async function runTask(options: RunTaskOptions): Promise<TaskResult> {
         throw error;
       }
       addUsage(stepUsage, response.usage);
+      solvingSince = current.observation.captcha?.state === "solving" ? solvingSince ?? Date.now() : undefined;
       const acted = { url: current.observation.url, title: current.observation.title, ...(current.observation.captcha ? { captcha: current.observation.captcha } : {}) };
       const log: StepLog = { step, ...acted, thought: secrets.redact(response.text), actions: [], usage: stepUsage, durationMs: 0 };
       const assistant = { role: "assistant" as const, text: response.text, toolCalls: response.toolCalls };
@@ -315,6 +325,16 @@ export async function runTask(options: RunTaskOptions): Promise<TaskResult> {
             continue;
           }
           const args = call.arguments;
+          if (call.name !== "done") {
+            // Giving up on a page whose CAPTCHA is still being solved abandons a solve that may
+            // well pass: the guardian, not the model, says when it failed.
+            const captcha = await captchaStatus(browser);
+            solvingSince = captcha?.state === "solving" ? solvingSince ?? Date.now() : undefined;
+            if (solvingSince !== undefined && Date.now() - solvingSince < captchaPatienceMs) {
+              respond(call, `not accepted: the CAPTCHA is still being solved${captcha?.detail ? ` (${captcha.detail})` : ""}; call wait until it reads solved or failed`, false);
+              continue;
+            }
+          }
           if (call.name === "done") {
             const problems = options.resultSchema ? validateSchema(args.result, options.resultSchema, "result") : args.result === undefined ? ["result: required"] : [];
             if (problems.length) {

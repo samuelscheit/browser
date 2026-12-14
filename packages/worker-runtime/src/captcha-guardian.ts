@@ -13,11 +13,12 @@
  * enables a provider (captcha-solvers/recaptcha-fallback.ts explains why), and the page reads `solved`
  * for it only once a token is in.
  */
-import { BUILTIN_ADAPTERS, CdpDriver, solve as llmCaptchaSolve, type CdpHost, type CdpSession, type SolveResult } from "llm-captcha-solver";
+import { BUILTIN_ADAPTERS, CdpDriver, isReportable, solve as llmCaptchaSolve, type CdpHost, type CdpSession, type SolveResult } from "llm-captcha-solver";
 import {
   DEFAULT_CAPTCHA_MAX_ROUNDS,
   DEFAULT_CAPTCHA_POLL_INTERVAL_MS,
   DEFAULT_CAPTCHA_SOLVE_TIMEOUT_MS,
+  type CaptchaFailureReporter,
   type CaptchaGuardianFactory,
   type CaptchaGuardianHandle,
   type CaptchaGuardianLogger,
@@ -38,6 +39,7 @@ export {
 /** llm-captcha's session outcome and its built-in adapters, for owners and tests of the guardian. */
 export { BUILTIN_ADAPTERS, type SolveResult } from "llm-captcha-solver";
 export type {
+  CaptchaFailureReporter,
   CaptchaGuardianFactory,
   CaptchaGuardianFactoryInput,
   CaptchaGuardianHandle,
@@ -94,8 +96,11 @@ export const defaultCaptchaGuardianSpec = (): CaptchaGuardianSpec => ({
   maxRounds: DEFAULT_CAPTCHA_MAX_ROUNDS,
 });
 
-/** A guardian factory whose guardians ask `models`; without models only model-free challenges are solved. */
-export function createCaptchaGuardianFactory(options: { models?: CaptchaModels } = {}): CaptchaGuardianFactory {
+/**
+ * A guardian factory whose guardians ask `models` (without models only model-free challenges are
+ * solved) and hand their failed sessions to `reportFailure`.
+ */
+export function createCaptchaGuardianFactory(options: { models?: CaptchaModels; reportFailure?: CaptchaFailureReporter } = {}): CaptchaGuardianFactory {
   return ({ endpoint, spec, tokenSolver }) => new CaptchaGuardian({
     endpoint,
     pollIntervalMs: spec.pollIntervalMs,
@@ -103,6 +108,7 @@ export function createCaptchaGuardianFactory(options: { models?: CaptchaModels }
     maxRounds: spec.maxRounds,
     ...(options.models?.length ? { models: options.models } : {}),
     ...(tokenSolver ? { tokenSolver } : {}),
+    ...(options.reportFailure ? { reportFailure: options.reportFailure } : {}),
   });
 }
 
@@ -221,7 +227,7 @@ export class CaptchaGuardian implements CaptchaGuardianHandle {
     maxRounds: number;
     connectTimeoutMs: number;
     recaptchaGraceMs: number;
-  } & Pick<CaptchaGuardianOptions, "transportFactory" | "fetcher" | "models" | "tokenSolver">;
+  } & Pick<CaptchaGuardianOptions, "transportFactory" | "fetcher" | "models" | "tokenSolver" | "reportFailure">;
   readonly #solve: NonNullable<CaptchaGuardianOptions["solve"]>;
   readonly #logger: CaptchaGuardianLogger;
   readonly #pages = new Map<string, AttachedPage>();
@@ -256,6 +262,7 @@ export class CaptchaGuardian implements CaptchaGuardianHandle {
       ...(options.fetcher ? { fetcher: options.fetcher } : {}),
       ...(options.models?.length ? { models: options.models } : {}),
       ...(options.tokenSolver ? { tokenSolver: options.tokenSolver } : {}),
+      ...(options.reportFailure ? { reportFailure: options.reportFailure } : {}),
     };
     this.#solve = options.solve ?? llmCaptchaSolve;
     const logger = options.logger ?? defaultLogger;
@@ -543,6 +550,8 @@ export class CaptchaGuardian implements CaptchaGuardianHandle {
       return;
     }
     if (controller.signal.aborted || !this.#current(page, document)) return;
+    // The solver lost this one, whatever settles the page next (a bought reCAPTCHA token included).
+    this.#report(page, result);
     // A reCAPTCHA is done only once its response field holds a token, whatever llm-captcha concluded.
     const recaptcha = await this.#pendingRecaptcha(page, document);
     if (controller.signal.aborted || !this.#current(page, document)) return;
@@ -558,6 +567,17 @@ export class CaptchaGuardian implements CaptchaGuardianHandle {
     page.failed = true;
     await driver.show("failed", result.detail).catch(() => undefined);
     this.#count("failed", page, safeDetail(result.detail), result.rounds.length, failedAdapter(result));
+  }
+
+  /** Hands a failed session that says something about the solver to the reporter, without waiting. */
+  #report(page: AttachedPage, result: SolveResult): void {
+    const reportFailure = this.#options.reportFailure;
+    if (!reportFailure || !isReportable(result)) return;
+    try {
+      reportFailure({ result, pageOrigin: safePageLocation(page.url) ?? "" });
+    } catch (error) {
+      this.#logError("failure report failed", error, { url: page.url });
+    }
   }
 
   #count(state: "solved" | "failed", page: AttachedPage, detail: string, rounds: number, adapter?: string): void {

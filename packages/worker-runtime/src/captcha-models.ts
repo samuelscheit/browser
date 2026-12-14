@@ -34,7 +34,12 @@ export function proxiedFetch(proxyUrl: string): typeof globalThis.fetch {
 export function llmCaptchaModels(config: { apiKey: string | undefined; baseURL?: string | undefined; models?: string | undefined; fetch: typeof globalThis.fetch }): CaptchaModels {
   const { apiKey } = config;
   if (!apiKey) return [];
-  const listed = (config.models ?? "").split(",").map((model) => model.trim()).filter(Boolean);
   const baseURL = config.baseURL?.trim() || DEFAULT_LLM_CAPTCHA_BASE_URL;
-  return (listed.length ? listed : DEFAULT_LLM_CAPTCHA_MODELS).map((model) => createModel({ provider: "anthropic", baseURL, apiKey, model }, { fetch: config.fetch }));
+  return llmCaptchaModelNames(config.models).map((model) => createModel({ provider: "anthropic", baseURL, apiKey, model }, { fetch: config.fetch }));
+}
+
+/** The model names of a comma-separated list, in fallback order; blank means the defaults. */
+export function llmCaptchaModelNames(models: string | undefined): readonly string[] {
+  const listed = (models ?? "").split(",").map((model) => model.trim()).filter(Boolean);
+  return listed.length ? listed : DEFAULT_LLM_CAPTCHA_MODELS;
 }

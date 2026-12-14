@@ -97,14 +97,14 @@ describe("Fabric egress sidecar", () => {
     expect(listeners.get("proxy")?.fallbackToDirect).toBeUndefined();
     expect(listeners.get("tor")).toMatchObject({ mode: "proxy", upstreamUrls: ["socks5h://fabric-tor:9050"] });
     // The token providers and the AI gateway the CAPTCHA guardian's model is served from.
-    expect(listeners.get("captcha-solver")?.allowedHostnameSuffixes).toEqual(["dbcapi.me", "anti-captcha.com", "ollama.samuelscheit.com"]);
+    expect(listeners.get("captcha-solver")?.allowedHostnameSuffixes).toEqual(["dbcapi.me", "anti-captcha.com", "ollama.samuelscheit.com", "api.github.com"]);
     const stack = await Bun.file(new URL("../deploy/compose/compose.yml", import.meta.url)).text();
     const egressBlock = stack.slice(stack.indexOf("  fabric-egress-sidecar:"), stack.indexOf("\n  fabric-tor:"));
     expect(egressBlock).toContain("egress_proxy_upstreams");
     // The solver listener is credential-free: provider and model keys are mounted only into the manager.
     const managerStart = stack.indexOf("\n  fabric-worker-manager:\n");
     const managerBlock = stack.slice(managerStart, stack.indexOf("\n  fabric-", managerStart + 1));
-    for (const solverSecret of ["deathbycaptcha_username", "deathbycaptcha_password", "anticaptcha_client_key", "llm_captcha_api_key"]) {
+    for (const solverSecret of ["deathbycaptcha_username", "deathbycaptcha_password", "anticaptcha_client_key", "llm_captcha_api_key", "llm_captcha_report_token"]) {
       expect(egressBlock).not.toContain(solverSecret);
       expect(managerBlock).toContain(`/run/secrets/${solverSecret}`);
     }

@@ -13,6 +13,7 @@ import {
   defaultCaptchaGuardianSpec,
   resolveBrowserWebSocketEndpoint,
   type BrowserContainerSpec,
+  type CaptchaFailureReporter,
   type CaptchaGuardianHandle,
   type CaptchaTask,
   type TokenCaptchaSolver,
@@ -68,7 +69,7 @@ class FakeGuardian implements CaptchaGuardianHandle {
 }
 
 /** A guardian on a fake browser with scripted llm-captcha sessions. */
-async function startGuardian(transport = new FakeCdpTransport(), extra: { tokenSolver?: TokenCaptchaSolver } = {}) {
+async function startGuardian(transport = new FakeCdpTransport(), extra: { tokenSolver?: TokenCaptchaSolver; reportFailure?: CaptchaFailureReporter } = {}) {
   const scripted = new ScriptedSolve();
   const logs: GuardianLog[] = [];
   const guardian = new CaptchaGuardian({ ...fakeGuardianOptions(transport, scripted, logs), ...extra });
@@ -289,6 +290,42 @@ describe("CAPTCHA guardian pages", () => {
     await guardian.stop();
   });
 
+  test("hands each failed session that says something about the solver to the reporter once, with the page origin only", async () => {
+    const reports: Parameters<CaptchaFailureReporter>[0][] = [];
+    const { guardian, transport, scripted } = await startGuardian(undefined, { reportFailure: (failure) => { reports.push(failure); } });
+    await eventually(() => scripted.calls.length === 1);
+    scripted.calls[0]!.finish({ state: "failed", detail: "hcaptcha-challenge: not solved in 8 rounds" });
+    await eventually(() => reports.length === 1);
+    expect(reports[0]!.pageOrigin).toBe("https://example.test");
+    expect(reports[0]!.result).toMatchObject({ state: "failed", detail: "hcaptcha-challenge: not solved in 8 rounds" });
+    await sleep(POLLS);
+    expect(reports).toHaveLength(1);
+    // Solved, idle, and failures that say nothing about the solver (a vendor block, no model) are not reported.
+    for (const [index, result] of ([
+      { state: "solved", detail: "turnstile" },
+      { state: "idle", detail: "no challenge" },
+      { state: "failed", detail: "turnstile: blocked" },
+      { state: "failed", detail: "recaptcha-images: no model configured" },
+    ] as const).entries()) {
+      transport.navigate("page-session-1", `https://example.test/next-${index}`);
+      await eventually(() => scripted.calls.length === index + 2);
+      scripted.calls[index + 1]!.finish(result);
+      await sleep(POLLS);
+    }
+    expect(reports).toHaveLength(1);
+    await guardian.stop();
+  });
+
+  test("a reporter that throws is logged and changes nothing for the page", async () => {
+    const { guardian, scripted, logs } = await startGuardian(undefined, { reportFailure: () => { throw new Error("reporter down"); } });
+    await eventually(() => scripted.calls.length === 1);
+    scripted.calls[0]!.finish({ state: "failed", detail: "hcaptcha-challenge: not solved in 8 rounds" });
+    await eventually(() => logs.some(({ event }) => event === "failed"));
+    expect(logs.map(({ event }) => event)).toContain("failure report failed");
+    expect(guardian.snapshot.failed).toBe(1);
+    await guardian.stop();
+  });
+
   test("logs page origins only, never paths, queries, or solver internals", async () => {
     const { guardian, scripted, logs } = await startGuardian();
     await eventually(() => scripted.calls.length === 1);
@@ -328,11 +365,11 @@ describe("CAPTCHA guardian reCAPTCHA token fallback", () => {
   }
 
   /** A guardian whose sessions all end like `result`, recording what the page is told. */
-  async function guardedPage(transport: FakeCdpTransport, tokenSolver?: TokenCaptchaSolver) {
+  async function guardedPage(transport: FakeCdpTransport, tokenSolver?: TokenCaptchaSolver, reportFailure?: CaptchaFailureReporter) {
     const scripted = new ScriptedSolve();
     const logs: GuardianLog[] = [];
     const published: Array<[string, string]> = [];
-    const guardian = new CaptchaGuardian({ ...fakeGuardianOptions(transport, scripted, logs), recaptchaGraceMs: GRACE_MS, ...(tokenSolver ? { tokenSolver } : {}) });
+    const guardian = new CaptchaGuardian({ ...fakeGuardianOptions(transport, scripted, logs), recaptchaGraceMs: GRACE_MS, ...(tokenSolver ? { tokenSolver } : {}), ...(reportFailure ? { reportFailure } : {}) });
     await guardian.start();
     await eventually(() => scripted.calls.length === 1);
     // The page bundle is not in a fake browser; record what the guardian shows the page through the driver.
@@ -372,6 +409,16 @@ describe("CAPTCHA guardian reCAPTCHA token fallback", () => {
     expect(tasks).toHaveLength(1);
     expect(scripted.calls).toHaveLength(1);
     expect(guardian.snapshot).toMatchObject({ solved: 1, failed: 0 });
+    await guardian.stop();
+  });
+
+  test("a failed session the bought token rescues is still reported: the solver lost it", async () => {
+    const { solver } = recordingSolver();
+    const reports: Parameters<CaptchaFailureReporter>[0][] = [];
+    const { guardian, scripted, published } = await guardedPage(recaptchaPage(), solver, (failure) => { reports.push(failure); });
+    scripted.calls[0]!.finish({ state: "failed", detail: "recaptcha-images: not solved in 8 rounds" });
+    await eventually(() => published.some(([state]) => state === "solved"));
+    expect(reports.map(({ result, pageOrigin }) => [result.detail, pageOrigin])).toEqual([["recaptcha-images: not solved in 8 rounds", "https://example.test"]]);
     await guardian.stop();
   });
 

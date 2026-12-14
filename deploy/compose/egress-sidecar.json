@@ -14,7 +14,7 @@
         "cookieFile": "/run/tor-control/control_auth_cookie"
       }
     },
-    { "id": "captcha-solver", "port": 11003, "mode": "direct", "allowedHostnameSuffixes": ["dbcapi.me", "anti-captcha.com", "ollama.samuelscheit.com"] }
+    { "id": "captcha-solver", "port": 11003, "mode": "direct", "allowedHostnameSuffixes": ["dbcapi.me", "anti-captcha.com", "ollama.samuelscheit.com", "api.github.com"] }
   ],
   "policies": [
     { "ref": "egress_direct@1", "defaultListenerId": "direct" },

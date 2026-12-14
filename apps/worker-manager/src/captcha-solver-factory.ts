@@ -5,7 +5,9 @@ import {
   createDeathByCaptchaSolver,
   createTokenSolver,
   automaticCaptchaSolverProviders,
+  llmCaptchaModelNames,
   llmCaptchaModels,
+  llmCaptchaReporter,
   proxiedFetch,
   type CaptchaGuardianFactory,
   type CaptchaModels,
@@ -79,9 +81,21 @@ export async function captchaSolvingFromEnvironment(proxyUrl: string, env: Recor
     models: env.FABRIC_LLM_CAPTCHA_MODELS,
     fetch,
   });
+  const reportToken = await readOptionalSecret(env.FABRIC_LLM_CAPTCHA_REPORT_TOKEN_FILE);
+  const perDay = env.FABRIC_LLM_CAPTCHA_REPORTS_PER_DAY ? Number(env.FABRIC_LLM_CAPTCHA_REPORTS_PER_DAY) : undefined;
+  if (perDay !== undefined && !(Number.isInteger(perDay) && perDay >= 0)) throw new Error("FABRIC_LLM_CAPTCHA_REPORTS_PER_DAY must be a non-negative integer");
+  // Failed solves become llm-captcha failure reports (issue + fixtures) once a token is provisioned.
+  const reportFailure = reportToken ? llmCaptchaReporter({
+    token: reportToken,
+    repo: env.FABRIC_LLM_CAPTCHA_REPORT_REPO,
+    fixtureRepo: env.FABRIC_LLM_CAPTCHA_REPORT_FIXTURE_REPO,
+    ...(perDay !== undefined ? { perDay } : {}),
+    model: llmCaptchaModelNames(env.FABRIC_LLM_CAPTCHA_MODELS)[0]!,
+    fetch,
+  }) : undefined;
   return {
     models,
-    captchaGuardianFactory: createCaptchaGuardianFactory({ models }),
+    captchaGuardianFactory: createCaptchaGuardianFactory({ models, ...(reportFailure ? { reportFailure } : {}) }),
     tokenSolverFor: captchaTokenSolverFor({
       deathByCaptchaUsername: await readOptionalSecret(env.FABRIC_DEATHBYCAPTCHA_USERNAME_FILE),
       deathByCaptchaPassword: await readOptionalSecret(env.FABRIC_DEATHBYCAPTCHA_PASSWORD_FILE),

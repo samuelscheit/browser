@@ -65,6 +65,7 @@ identity the database already trusts, and it always rebuilds the provisioning ma
 | `egress_proxy_upstreams` | upstream proxy URL(s) for `egress_proxy@1`, one per line, tried in order (empty: fails closed) |
 | `deathbycaptcha_*`, `anticaptcha_client_key` | optional reCAPTCHA token provider credentials (empty: provider disabled) |
 | `llm_captcha_api_key` | optional AI gateway key for the CAPTCHA guardian's vision model (empty: only challenges that need no model are solved) |
+| `llm_captcha_report_token` | optional GitHub token (`issues: write`, `contents: write` on `FABRIC_LLM_CAPTCHA_REPORT_REPO`): every failed solve becomes an llm-captcha failure report with its rounds as fixtures, at most `FABRIC_LLM_CAPTCHA_REPORTS_PER_DAY` (20) a day (empty: no reports) |
 
 Environment knobs of the bootstrap: `FABRIC_PRINCIPALS` (default `admin`; `FABRIC_ADMIN_PRINCIPAL`,
 default `admin`, gets `fabric_admin`, every other principal `project_operator`),
@@ -77,8 +78,9 @@ granted the default project.
   `docker compose up -d --force-recreate fabric-provisioner fabric-edge`.
 - **An upstream proxy:** write `http://user:pass@proxy.example:8080` (several lines are tried in order) to
   `secrets/egress_proxy_upstreams`, then `docker compose restart fabric-egress-sidecar`.
-- **CAPTCHA solving:** write `secrets/llm_captcha_api_key` (the guardian's model) and the token provider
-  credential files, then `docker compose restart fabric-worker-manager`.
+- **CAPTCHA solving:** write `secrets/llm_captcha_api_key` (the guardian's model), the token provider
+  credential files and `secrets/llm_captcha_report_token` (failure reports), then
+  `docker compose restart fabric-worker-manager`.
 - **Recipes, egress policies, challenge sets, projects:** edit `catalog.json` — see
   [docs/catalog.md](../../docs/catalog.md).
 - **Capacity:** `FABRIC_MAX_ACTIVE_BROWSER_LEASES` (1–8) in `.env`; the worker's `capacity` in

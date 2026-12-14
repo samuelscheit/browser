@@ -216,6 +216,46 @@ describe.skipIf(!executable)("runTask end to end (scripted model, real Chromium)
     expect(result.steps[0]!.actions).toEqual([{ tool: "wait", args: { seconds: 30 }, ok: true, output: expect.stringMatching(/^the CAPTCHA was solved after \d\.\ds$/) }]);
   });
 
+  test("giving up while a CAPTCHA is still solving is refused until the guardian's verdict; then it is accepted", async () => {
+    const refused = "not accepted: the CAPTCHA is still being solved (tencent-slider); call wait until it reads solved or failed";
+    const model = new ScriptedModel([
+      () => ({ calls: [{ name: "needs_input", arguments: { question: "please solve the CAPTCHA" } }] }),
+      () => ({ calls: [{ name: "fail", arguments: { reason: "the CAPTCHA stays" } }] }),
+      () => ({ calls: [{ name: "wait", arguments: { seconds: 30 } }] }),
+      (_request, page) => {
+        expect(page).toContain("\nCaptcha: failed: tencent-slider: puzzle refused\n");
+        return { calls: [{ name: "fail", arguments: { reason: "the CAPTCHA failed" } }] };
+      },
+    ]);
+    const result = await runTask({ cdpEndpoint: chromium.endpoint, goal: "get past the gate", startUrl: `${site.origin}/captcha?outcome=failed&after=2500`, model });
+    expect(result).toMatchObject({ status: "failed", summary: "the CAPTCHA failed" });
+    expect(result.steps.map((step) => step.actions.map((action) => [action.tool, action.ok, action.output]))).toEqual([
+      [["needs_input", false, refused]],
+      [["fail", false, refused]],
+      [["wait", true, expect.stringMatching(/^the CAPTCHA guardian failed after \d\.\ds: tencent-slider: puzzle refused$/)]],
+      [["fail", true, "accepted"]],
+    ]);
+  });
+
+  test("done is never held back by a CAPTCHA, and a solve that outlasts the patience no longer holds back giving up", async () => {
+    const done = await runTask({
+      cdpEndpoint: chromium.endpoint, goal: "report the gate", startUrl: `${site.origin}/captcha?after=60000`,
+      model: new ScriptedModel([() => ({ calls: [{ name: "done", arguments: { result: "gate seen", summary: "seen" } }] })]),
+    });
+    expect(done).toMatchObject({ status: "done", result: "gate seen" });
+
+    const stuck = await runTask({
+      cdpEndpoint: chromium.endpoint, goal: "get past the gate", startUrl: `${site.origin}/captcha?after=60000`, captchaPatienceMs: 1_500,
+      model: new ScriptedModel([
+        () => ({ calls: [{ name: "needs_input", arguments: { question: "solve it" } }] }),
+        () => ({ calls: [{ name: "wait", arguments: { seconds: 2 } }] }),
+        () => ({ calls: [{ name: "needs_input", arguments: { question: "the CAPTCHA never ends" } }] }),
+      ]),
+    });
+    expect(stuck).toMatchObject({ status: "needs_input", question: "the CAPTCHA never ends" });
+    expect(stuck.steps[0]!.actions[0]).toMatchObject({ tool: "needs_input", ok: false });
+  });
+
   test("stops at the step limit", async () => {
     const scroll = () => ({ calls: [{ name: "scroll", arguments: { direction: "down" } }] });
     const result = await runTask({ cdpEndpoint: chromium.endpoint, goal: "scroll forever", startUrl: `${site.origin}/counter`, model: new ScriptedModel([scroll, scroll, scroll, scroll]), maxSteps: 3 });

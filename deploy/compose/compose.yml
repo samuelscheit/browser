@@ -303,6 +303,7 @@ services:
       - deathbycaptcha_password
       - anticaptcha_client_key
       - llm_captcha_api_key
+      - llm_captcha_report_token
     environment:
       <<: *app-environment
       PORT: '8082'
@@ -335,6 +336,11 @@ services:
       FABRIC_LLM_CAPTCHA_API_KEY_FILE: /run/secrets/llm_captcha_api_key
       FABRIC_LLM_CAPTCHA_BASE_URL: ${FABRIC_LLM_CAPTCHA_BASE_URL:-https://ollama.samuelscheit.com/v1}
       FABRIC_LLM_CAPTCHA_MODELS: ${FABRIC_LLM_CAPTCHA_MODELS:-claude-opus-5-5,claude-sonnet-5-5,gpt-5.5}
+      # Failed solves as llm-captcha failure reports (issue + fixtures; page origin only), through the
+      # same listener. No token: no reports.
+      FABRIC_LLM_CAPTCHA_REPORT_TOKEN_FILE: /run/secrets/llm_captcha_report_token
+      FABRIC_LLM_CAPTCHA_REPORT_REPO: ${FABRIC_LLM_CAPTCHA_REPORT_REPO:-samuelscheit/llm-captcha-solver}
+      FABRIC_LLM_CAPTCHA_REPORTS_PER_DAY: ${FABRIC_LLM_CAPTCHA_REPORTS_PER_DAY:-20}
     command: [bun, apps/worker-manager/src/server.ts]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
@@ -580,3 +586,4 @@ secrets:
   deathbycaptcha_password: { file: "${FABRIC_SECRETS_DIR:-./secrets}/deathbycaptcha_password" }
   anticaptcha_client_key: { file: "${FABRIC_SECRETS_DIR:-./secrets}/anticaptcha_client_key" }
   llm_captcha_api_key: { file: "${FABRIC_SECRETS_DIR:-./secrets}/llm_captcha_api_key" }
+  llm_captcha_report_token: { file: "${FABRIC_SECRETS_DIR:-./secrets}/llm_captcha_report_token" }

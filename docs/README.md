@@ -41,6 +41,13 @@ it reads `solving`.
   enters a browser and is never logged. Without a key, model challenges end `failed`.
 - **Egress:** model requests leave through the egress sidecar's `captcha-solver` listener, which admits
   only the solver hostnames.
+- **Failure reports:** with the Docker secret `llm_captcha_report_token` (`FABRIC_LLM_CAPTCHA_REPORT_TOKEN_FILE`),
+  every failed solve that says something about the solver becomes an llm-captcha failure report: an
+  issue in `FABRIC_LLM_CAPTCHA_REPORT_REPO` (default `samuelscheit/llm-captcha-solver`) with the last
+  rounds (the frames the model saw, its answers, the vendor's verdicts) and the challenge frame's markup
+  pushed as fixtures. A reCAPTCHA the token fallback rescued is reported too: the solver lost it.
+  Reports name the page's origin only, go out through the same listener (`api.github.com`), and are
+  capped at `FABRIC_LLM_CAPTCHA_REPORTS_PER_DAY` (default 20) a day.
 - **Bounds:** at most one solve session per page at a time; pages are independent. A session that
   fails is final for its page document (no paid loops) until a top-level navigation; a session that
   errors after asking the model counts as failed. After `solved` the page stays watched, since a later

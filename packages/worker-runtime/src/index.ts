@@ -239,3 +239,4 @@ export * from "./browser-executable";
 export * from "./chromium";
 export * from "./captcha-guardian";
 export * from "./captcha-models";
+export * from "./captcha-reports";
