@@ -48,6 +48,27 @@ describe("Compose egress isolation", () => {
     ]);
   });
 
+  test("a declared exposure lets services on that network reach the exit, but never on a network browsers join", () => {
+    const services: Services = {
+      "fabric-egress-sidecar": { networks: ["fabric-exits"] },
+      "fabric-residential-exit": { networks: ["fabric-exits", "consumer-phishing", "fabric-egress"] },
+      "fabric-relay-phishing": { networks: ["consumer-phishing"] },
+      "fabric-worker-manager": { networks: ["fabric-egress"] },
+    };
+    const run = (exposedNetworks?: Record<string, string[]>) => egressIsolationViolations({ services, sidecarService: "fabric-egress-sidecar", leaseNetworks: browserContainerNetworks, exitHosts: ["fabric-residential-exit"], ...(exposedNetworks ? { exposedNetworks } : {}) });
+    expect(run()).toEqual([
+      "fabric-residential-exit shares consumer-phishing with fabric-relay-phishing; only fabric-egress-sidecar may reach it",
+      "fabric-residential-exit joins fabric-egress, a network leased browsers join: they can dial it past fabric-egress-sidecar",
+      "fabric-residential-exit shares fabric-egress with fabric-worker-manager; only fabric-egress-sidecar may reach it",
+    ]);
+    // Declaring the browsers' network changes nothing for browsers; the consumer overlay is allowed.
+    expect(run({ "fabric-residential-exit": ["consumer-phishing", "fabric-egress"] })).toEqual([
+      "fabric-residential-exit joins fabric-egress, a network leased browsers join: they can dial it past fabric-egress-sidecar",
+    ]);
+    // An exposure declared for another exit does not apply.
+    expect(run({ "fabric-tor": ["consumer-phishing"] })).toHaveLength(3);
+  });
+
   test("exits may share their networks with each other and the sidecar", () => {
     expect(check({
       "fabric-egress-sidecar": { networks: ["fabric-egress", "fabric-exits", "fabric-egress-external"] },

@@ -24,6 +24,12 @@ export interface EgressIsolationInput {
   readonly leaseNetworks: readonly string[];
   /** Hostnames of the sidecar's upstreams (`egressExitHosts`); those that are services are exits. */
   readonly exitHosts: readonly string[];
+  /**
+   * Networks a deployment deliberately shares an exit on (exit service → network keys), e.g. a
+   * consumer's overlay whose app sends a few lookups through it. Services there may reach the exit;
+   * a network leased browsers join never may, declared or not.
+   */
+  readonly exposedNetworks?: Readonly<Record<string, readonly string[]>>;
 }
 
 /** Hostnames the sidecar dials as upstreams: listener upstream URLs and Tor control hosts. */
@@ -70,6 +76,7 @@ export function egressIsolationViolations(input: EgressIsolationInput): string[]
     for (const network of networks) {
       if (leaseNetworks.includes(network)) violations.push(`${exit} joins ${network}, a network leased browsers join: they can dial it past ${sidecarService}`);
       if (network.startsWith("network_mode:")) violations.push(`${exit} uses ${network.slice("network_mode:".length)} networking instead of a network shared only with ${sidecarService}`);
+      if (input.exposedNetworks?.[exit]?.includes(network)) continue;
       for (const [other, otherNetworks] of networksOf) {
         if (!allowed.has(other) && otherNetworks.includes(network)) violations.push(`${exit} shares ${network} with ${other}; only ${sidecarService} may reach it`);
       }
